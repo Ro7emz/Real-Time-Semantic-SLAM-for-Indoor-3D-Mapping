@@ -8,10 +8,12 @@ if(NOT DEFINED PROJECT_NAME)
     set(CMAKE_CXX_STANDARD_REQUIRED ON)
     set(CMAKE_CXX_EXTENSIONS OFF)
     option(RTSLAM_BUILD_APPS "Build the command line applications" ON)
+    option(RTSLAM_BUILD_TESTS "Build automated tests" ON)
     option(RTSLAM_WARNINGS_AS_ERRORS "Treat compiler warnings as errors" OFF)
 endif()
 
-find_package(OpenCV REQUIRED COMPONENTS core imgproc highgui videoio)
+find_package(OpenCV REQUIRED COMPONENTS
+    core imgproc highgui videoio calib3d)
 message(STATUS "  OpenCV     : ${OpenCV_VERSION} (${OpenCV_DIR})")
 
 # Warning flags shared by every target in this directory.
@@ -36,6 +38,8 @@ add_library(rtslam_core STATIC
     src/video_pipeline.cpp
     src/display_stage.cpp
     src/pipeline_config.cpp
+    src/camera_calibration.cpp
+    src/undistort_stage.cpp
 )
 
 target_include_directories(rtslam_core
@@ -56,4 +60,18 @@ if(RTSLAM_BUILD_APPS)
     add_executable(video_pipeline apps/video_pipeline_app.cpp)
     target_link_libraries(video_pipeline PRIVATE rtslam_core)
     target_compile_options(video_pipeline PRIVATE ${RTSLAM_WARNING_FLAGS})
+
+    add_executable(camera_calibration apps/camera_calibration_app.cpp)
+    target_link_libraries(camera_calibration PRIVATE rtslam_core)
+    target_compile_options(camera_calibration PRIVATE ${RTSLAM_WARNING_FLAGS})
+endif()
+
+# ----------------------------------------------------------------------------
+# Tests
+# ----------------------------------------------------------------------------
+if(RTSLAM_BUILD_TESTS)
+    add_executable(stage2_tests tests/stage2_tests.cpp)
+    target_link_libraries(stage2_tests PRIVATE rtslam_core)
+    target_compile_options(stage2_tests PRIVATE ${RTSLAM_WARNING_FLAGS})
+    add_test(NAME stage2_tests COMMAND stage2_tests)
 endif()

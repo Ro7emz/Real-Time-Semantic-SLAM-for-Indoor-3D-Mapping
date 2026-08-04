@@ -8,9 +8,13 @@ objects, and places those objects into the map.
 C++ handles the classical computer vision and SLAM core, where per-frame latency
 matters. Python handles deep learning, experimentation and evaluation.
 
-**Status: stage 1 of 9.** The video pipeline is implemented. SLAM, visual
-odometry and object detection are not implemented yet — see
-[docs/ROADMAP.md](docs/ROADMAP.md).
+**Status: stage 2 of 9.** The video pipeline and chessboard camera calibration /
+undistortion path are implemented. Visual odometry, SLAM and object detection
+are not implemented yet — see [docs/ROADMAP.md](docs/ROADMAP.md).
+
+Stage 2 has been verified with automated synthetic chessboard tests. It is
+**not** claimed camera-verified until you calibrate with real footage from the
+same phone/camera used for the room walkthrough.
 
 ## Repository layout
 
@@ -46,7 +50,7 @@ contents are never committed.
 | --- | --- | --- |
 | CMake | 3.16 or newer | Ships with Visual Studio on Windows. |
 | C++ compiler | C++17 | MSVC 2019+, GCC 9+ or Clang 10+. |
-| OpenCV | 4.x | Modules used: `core`, `imgproc`, `highgui`, `videoio`. |
+| OpenCV | 4.x | Modules: `core`, `imgproc`, `highgui`, `videoio`, `calib3d`. |
 | Python | 3.9 or newer | Only needed from stage 7 on. |
 
 Stage 1 is verified on Windows with Visual Studio Community 2026 (MSVC 19.51,
@@ -182,13 +186,86 @@ from decoding.
 The program exits with a non-zero status and a single explanatory line when the
 path is missing, points at a directory, or holds a video OpenCV cannot decode.
 
+## Camera calibration (stage 2)
+
+Calibration recovers the pinhole intrinsics `(fx, fy, cx, cy)` and distortion
+coefficients of the recording device from a printed chessboard. Those values are
+required by every geometric stage that follows and by `--undistort`.
+
+### Squares vs inner corners
+
+OpenCV counts **inner corners**, not black/white squares. A board printed with
+10×7 squares has a **9×6** inner-corner pattern — that is what you pass as
+`--board 9x6`. Using the square count instead of the corner count is the most
+common reason detection fails.
+
+### Recording useful calibration views
+
+1. Print a chessboard (or display a sharp full-screen pattern) and measure one
+   square side in metres for `--square-size`.
+2. Use the **same camera, resolution, focus mode and zoom** you will use for the
+   room video. Autofocus and digital zoom change the intrinsics.
+3. Capture 15–30 views that vary pose: tilt, yaw, distance, and cover the image
+   edges. Avoid a stack of nearly identical frames — the tool rejects views that
+   are too similar to the last accepted one.
+4. Keep the whole board visible, sharp and unblurred. Soft focus and motion blur
+   destroy corner localisation.
+
+### Calibrate
+
+From a video:
+
+```powershell
+.\build\bin\camera_calibration.exe --video data\raw\calib_chessboard.mp4 `
+    --board 9x6 --square-size 0.025 --min-views 12 `
+    --output config\camera_calib.yaml --name phone_main
+```
+
+From a webcam:
+
+```powershell
+.\build\bin\camera_calibration.exe --camera 0 --board 9x6 --square-size 0.025 `
+    --output config\camera_calib.yaml
+```
+
+Keys: **SPACE** accept, **S** skip, **C** calibrate when enough views are
+accepted, **Q** / Esc quit. Use `--auto-accept` for scripted runs over a
+pre-recorded calibration clip.
+
+The tool prints the camera matrix, distortion, OpenCV RMS, mean reprojection
+error and per-view errors, then writes a YAML file compatible with the existing
+`camera` section.
+
+### Undistort room video
+
+`--undistort` is **off by default**. Enable it only with a calibrated config:
+
+```powershell
+.\build\bin\video_pipeline.exe data\raw\apartment_walk.mp4 `
+    --config config\camera_calib.yaml --undistort --display
+```
+
+If calibration is missing, or the stream resolution does not match the
+calibrated width/height, the program exits with a clear error instead of
+applying the wrong maps.
+
+### Tests
+
+```powershell
+.\scripts\build_cpp.ps1
+ctest --test-dir build --output-on-failure
+# or:
+.\build\bin\stage2_tests.exe
+```
+
 ## Configuration
 
-`config/default.yaml` is a documented sample. It has a `camera` section, whose
-intrinsics stay at zero until the calibration stage fills them in, and a `video`
-section controlling the pipeline. Command line flags override file values, and
-the file is optional. Copy it to `config/local.yaml` for machine-specific
-settings; that name is git-ignored.
+`config/default.yaml` is a documented sample. Its `camera` intrinsics stay at
+zero — do not invent fake values there. Run `camera_calibration` and point
+`--config` at the generated file (for example `config/camera_calib.yaml`, which
+is a local artifact). The `video` section controls display and undistort.
+Command line flags override file values. Copy machine-specific settings to
+`config/local.yaml` (git-ignored).
 
 ## Python environment
 

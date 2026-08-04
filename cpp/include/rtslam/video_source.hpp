@@ -39,18 +39,21 @@ struct VideoMetadata {
   }
 };
 
-/// RAII wrapper around cv::VideoCapture for file based video input.
+/// RAII wrapper around cv::VideoCapture for file or webcam input.
 ///
-/// The constructor validates the path and fails loudly, so a successfully
-/// constructed VideoSource is always ready to decode. Later stages of the
-/// project can add sibling sources (camera, RGB-D dataset) exposing the same
-/// read()/metadata() pair.
+/// File construction validates the path and fails loudly. Camera construction
+/// opens the given device index. A successfully constructed VideoSource is
+/// always ready to decode.
 class VideoSource {
  public:
   /// Opens `path` for decoding.
   /// @throws VideoSourceError if the path does not exist, is not a regular
   ///         file, cannot be opened by OpenCV, or yields no decodable frame.
   explicit VideoSource(const std::filesystem::path& path);
+
+  /// Opens webcam `camera_index` (0 is usually the default device).
+  /// @throws VideoSourceError if the device cannot be opened.
+  explicit VideoSource(int camera_index);
 
   VideoSource(const VideoSource&) = delete;
   VideoSource& operator=(const VideoSource&) = delete;
@@ -63,7 +66,7 @@ class VideoSource {
   ~VideoSource() = default;
 
   /// Decodes the next frame into `frame`.
-  /// @return false once the stream is exhausted.
+  /// @return false once the stream is exhausted (files) or the device fails.
   bool read(Frame& frame);
 
   [[nodiscard]] const VideoMetadata& metadata() const noexcept {
@@ -73,6 +76,8 @@ class VideoSource {
   [[nodiscard]] const std::filesystem::path& path() const noexcept {
     return path_;
   }
+
+  [[nodiscard]] bool is_camera() const noexcept { return is_camera_; }
 
   /// Number of frames handed out by read() so far.
   [[nodiscard]] std::int64_t frames_read() const noexcept {
@@ -84,10 +89,13 @@ class VideoSource {
   void release();
 
  private:
+  void finish_open();
+
   std::filesystem::path path_;
   cv::VideoCapture capture_;
   VideoMetadata metadata_;
   std::int64_t frames_read_ = 0;
+  bool is_camera_ = false;
 };
 
 }  // namespace rtslam

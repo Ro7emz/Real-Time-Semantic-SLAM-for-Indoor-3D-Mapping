@@ -26,9 +26,10 @@ class FrameProcessor {
   /// Called once before the first frame, with the properties of the stream.
   virtual void on_start(const VideoMetadata& /*metadata*/) {}
 
-  /// Handles a single frame.
+  /// Handles a single frame. Stages may rewrite `frame.image` in place
+  /// (for example UndistortStage).
   /// @return false to request that the pipeline stops early.
-  virtual bool process(const Frame& frame) = 0;
+  virtual bool process(Frame& frame) = 0;
 
   /// Called once after the last frame, including when a stage stopped the run.
   virtual void on_finish() {}

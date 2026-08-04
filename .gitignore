@@ -83,3 +83,5 @@ desktop.ini
 # Local overrides of the sample configuration
 config/local.yaml
 config/*.local.yaml
+config/camera_calib.yaml
+config/*_calib.yaml

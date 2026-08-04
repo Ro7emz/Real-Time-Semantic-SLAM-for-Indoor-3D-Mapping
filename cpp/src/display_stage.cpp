@@ -34,7 +34,7 @@ void DisplayStage::on_start(const VideoMetadata& metadata) {
   }
 }
 
-bool DisplayStage::process(const Frame& frame) {
+bool DisplayStage::process(Frame& frame) {
   if (frame.empty()) {
     return true;
   }

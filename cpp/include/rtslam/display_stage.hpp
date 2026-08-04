@@ -27,7 +27,7 @@ class DisplayStage final : public FrameProcessor {
   [[nodiscard]] std::string name() const override { return "display"; }
 
   void on_start(const VideoMetadata& metadata) override;
-  bool process(const Frame& frame) override;
+  bool process(Frame& frame) override;
   void on_finish() override;
 
   /// True when the user asked to stop via the keyboard.

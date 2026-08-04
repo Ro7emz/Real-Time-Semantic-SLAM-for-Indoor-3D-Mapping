@@ -25,10 +25,16 @@ set(CMAKE_ARCHIVE_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/lib)
 set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 
 option(RTSLAM_BUILD_APPS "Build the command line applications" ON)
+option(RTSLAM_BUILD_TESTS "Build automated tests" ON)
 option(RTSLAM_WARNINGS_AS_ERRORS "Treat compiler warnings as errors" OFF)
+
+if(RTSLAM_BUILD_TESTS)
+    enable_testing()
+endif()
 
 add_subdirectory(cpp)
 
 message(STATUS "${PROJECT_NAME} ${PROJECT_VERSION}")
 message(STATUS "  build type : ${CMAKE_BUILD_TYPE}")
 message(STATUS "  apps       : ${RTSLAM_BUILD_APPS}")
+message(STATUS "  tests      : ${RTSLAM_BUILD_TESTS}")

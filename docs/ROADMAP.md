@@ -16,15 +16,18 @@ Read a video reliably and know what the input actually is.
 Deliverable: `video_pipeline` application. Baseline timings for later
 comparison.
 
-## Stage 2 — Camera calibration
+## Stage 2 — Camera calibration (implemented)
 
 Recover the intrinsics needed by every geometric step that follows.
 
-- Chessboard or ChArUco capture helper, intrinsic and distortion estimation,
-  reprojection error report.
-- Results stored in the `camera` section of a config file, so the pipeline picks
-  them up without code changes.
-- Undistortion added as a pipeline stage.
+- Chessboard capture from a video file or webcam, with diverse-view gating.
+- Intrinsic and distortion estimation via OpenCV `calibrateCamera`, plus RMS
+  and per-view reprojection errors.
+- Results stored in the `camera` section of a config YAML.
+- `UndistortStage` with precomputed remap tables, opt-in via `--undistort`.
+
+Deliverables: `camera_calibration` application, `UndistortStage`, Stage 2 tests.
+Real-camera verification is left to the user with their own chessboard footage.
 
 ## Stage 3 — Feature extraction and matching
 

@@ -18,6 +18,7 @@
 
 #include "rtslam/display_stage.hpp"
 #include "rtslam/pipeline_config.hpp"
+#include "rtslam/undistort_stage.hpp"
 #include "rtslam/video_pipeline.hpp"
 #include "rtslam/video_source.hpp"
 
@@ -27,6 +28,7 @@ struct CommandLine {
   std::filesystem::path video_path;
   std::optional<std::filesystem::path> config_path;
   std::optional<bool> display;
+  std::optional<bool> undistort;
   std::optional<int> max_frames;
   std::optional<double> scale;
   bool help = false;
@@ -39,7 +41,7 @@ class UsageError : public std::runtime_error {
 };
 
 void print_usage(std::ostream& out, std::string_view program) {
-  out << "Real-Time Semantic SLAM :: video pipeline (stage 1)\n\n"
+  out << "Real-Time Semantic SLAM :: video pipeline (stages 1-2)\n\n"
       << "Usage:\n"
       << "  " << program << " <video-path> [options]\n\n"
       << "Options:\n"
@@ -47,6 +49,9 @@ void print_usage(std::ostream& out, std::string_view program) {
          "stop).\n"
       << "  --no-display           Force display off, overriding the config "
          "file.\n"
+      << "  --undistort            Undistort frames using camera calibration "
+         "from --config.\n"
+      << "  --no-undistort         Force undistort off (default).\n"
       << "  --config <path>        Load settings from an OpenCV FileStorage "
          "YAML file.\n"
       << "  --max-frames <n>       Stop after n frames (0 processes all).\n"
@@ -54,8 +59,8 @@ void print_usage(std::ostream& out, std::string_view program) {
       << "  -h, --help             Show this message.\n\n"
       << "Example:\n"
       << "  " << program
-      << " data/raw/apartment_walk.mp4 --config config/default.yaml "
-         "--display\n";
+      << " data/raw/apartment_walk.mp4 --config config/camera_calib.yaml "
+         "--undistort --display\n";
 }
 
 std::string require_value(const std::vector<std::string>& args, std::size_t i,
@@ -106,6 +111,10 @@ CommandLine parse_command_line(const std::vector<std::string>& args) {
       cli.display = true;
     } else if (arg == "--no-display") {
       cli.display = false;
+    } else if (arg == "--undistort") {
+      cli.undistort = true;
+    } else if (arg == "--no-undistort") {
+      cli.undistort = false;
     } else if (arg == "--config") {
       cli.config_path = require_value(args, i, arg);
       ++i;
@@ -186,9 +195,14 @@ void print_camera_info(const rtslam::CameraConfig& camera) {
               << "  intrinsics        : fx=" << camera.fx
               << " fy=" << camera.fy << " cx=" << camera.cx
               << " cy=" << camera.cy << '\n'
-              << "  distortion coeffs : " << camera.distortion.size() << '\n';
+              << "  distortion coeffs : " << camera.distortion.size() << '\n'
+              << "  calib resolution  : " << camera.width << " x "
+              << camera.height << '\n';
+    if (camera.rms_error > 0.0) {
+      std::cout << "  calib RMS         : " << camera.rms_error << " px\n";
+    }
   } else {
-    std::cout << "  intrinsics        : not calibrated yet (stage 2)\n";
+    std::cout << "  intrinsics        : not calibrated yet\n";
   }
 }
 
@@ -247,8 +261,15 @@ int main(int argc, char** argv) {
 
     // Command line arguments win over the configuration file.
     const bool display = cli.display.value_or(config.video.display);
+    const bool undistort = cli.undistort.value_or(config.video.undistort);
     const double scale = cli.scale.value_or(config.video.display_scale);
     const int max_frames = cli.max_frames.value_or(config.video.max_frames);
+
+    if (undistort && !cli.config_path) {
+      throw rtslam::CalibrationError(
+          "--undistort requires --config pointing at a calibrated camera "
+          "YAML.");
+    }
 
     rtslam::VideoSource source(cli.video_path);
     print_video_info(source);
@@ -259,6 +280,13 @@ int main(int argc, char** argv) {
 
     const double container_fps = source.metadata().fps;
     rtslam::VideoPipeline pipeline(std::move(source));
+
+    // Undistort before display so the window shows corrected frames.
+    if (undistort) {
+      pipeline.add_stage(
+          std::make_shared<rtslam::UndistortStage>(config.camera));
+      std::cout << "Undistort stage enabled.\n";
+    }
 
     std::shared_ptr<rtslam::DisplayStage> display_stage;
     if (display) {
@@ -291,6 +319,9 @@ int main(int argc, char** argv) {
     return EXIT_SUCCESS;
   } catch (const rtslam::ConfigError& e) {
     std::cerr << "Configuration error: " << e.what() << '\n';
+    return EXIT_FAILURE;
+  } catch (const rtslam::CalibrationError& e) {
+    std::cerr << "Calibration error: " << e.what() << '\n';
     return EXIT_FAILURE;
   } catch (const rtslam::VideoSourceError& e) {
     std::cerr << "Video error: " << e.what() << '\n';

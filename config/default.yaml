@@ -4,21 +4,31 @@
 # The format is OpenCV FileStorage YAML, which is what cv::FileStorage reads.
 # Booleans are written as 0 or 1. Any key may be omitted to keep its default.
 # Pass this file with: video_pipeline <video> --config config/default.yaml
+#
+# Do NOT invent camera intrinsics here. Run camera_calibration against your
+# real chessboard footage and point --config at the generated YAML instead.
 
 camera:
    # Free form label describing the recording device.
    name: "generic_handheld"
-   # Resolution the intrinsics below were calibrated at.
+   # Resolution the intrinsics below were calibrated at. Must match the room
+   # video resolution when --undistort is enabled.
    width: 1920
    height: 1080
-   # Pinhole intrinsics in pixels. Zeros mean "not calibrated yet"; they will be
-   # filled in by the camera calibration stage.
+   # Pinhole intrinsics in pixels. Zeros mean "not calibrated yet".
    fx: 0.0
    fy: 0.0
    cx: 0.0
    cy: 0.0
    # OpenCV distortion coefficients: k1, k2, p1, p2, k3.
    distortion: [ 0.0, 0.0, 0.0, 0.0, 0.0 ]
+   # Optional metadata written by camera_calibration (ignored while fx/fy are 0).
+   rms_error: 0.0
+   mean_reprojection_error: 0.0
+   board_cols: 0
+   board_rows: 0
+   square_size: 0.0
+   num_views: 0
 
 video:
    # Show frames in a window. Overridden by --display / --no-display.
@@ -29,3 +39,6 @@ video:
    max_frames: 0
    # Milliseconds passed to cv::waitKey while displaying. Must be >= 1.
    wait_key_ms: 1
+   # Apply UndistortStage. Requires a calibrated camera section. Default off.
+   # Overridden by --undistort / --no-undistort.
+   undistort: 0

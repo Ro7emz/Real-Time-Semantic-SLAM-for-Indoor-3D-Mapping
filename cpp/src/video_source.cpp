@@ -24,7 +24,7 @@ std::string decode_fourcc(double raw) {
   return std::string(chars.data(), chars.size());
 }
 
-VideoMetadata read_metadata(cv::VideoCapture& capture) {
+VideoMetadata read_metadata(cv::VideoCapture& capture, bool is_camera) {
   VideoMetadata metadata;
   metadata.width = static_cast<int>(capture.get(cv::CAP_PROP_FRAME_WIDTH));
   metadata.height = static_cast<int>(capture.get(cv::CAP_PROP_FRAME_HEIGHT));
@@ -32,17 +32,46 @@ VideoMetadata read_metadata(cv::VideoCapture& capture) {
   const double fps = capture.get(cv::CAP_PROP_FPS);
   metadata.fps = std::isfinite(fps) && fps > 0.0 ? fps : 0.0;
 
-  const double count = capture.get(cv::CAP_PROP_FRAME_COUNT);
-  metadata.reported_frame_count =
-      std::isfinite(count) && count > 0.0
-          ? static_cast<std::int64_t>(std::llround(count))
-          : 0;
-
-  metadata.fourcc = decode_fourcc(capture.get(cv::CAP_PROP_FOURCC));
+  if (!is_camera) {
+    const double count = capture.get(cv::CAP_PROP_FRAME_COUNT);
+    metadata.reported_frame_count =
+        std::isfinite(count) && count > 0.0
+            ? static_cast<std::int64_t>(std::llround(count))
+            : 0;
+    metadata.fourcc = decode_fourcc(capture.get(cv::CAP_PROP_FOURCC));
+  } else {
+    metadata.reported_frame_count = 0;
+    metadata.fourcc = "live";
+  }
   return metadata;
 }
 
 }  // namespace
+
+void VideoSource::finish_open() {
+  metadata_ = read_metadata(capture_, is_camera_);
+  if (metadata_.width <= 0 || metadata_.height <= 0) {
+    // Some webcams report 0 until the first frame is grabbed.
+    Frame probe;
+    if (!read(probe) || probe.empty()) {
+      throw VideoSourceError("Opened '" + path_.string() +
+                             "' but could not read a valid frame.");
+    }
+    metadata_.width = probe.image.cols;
+    metadata_.height = probe.image.rows;
+    // Rewind files so the probe frame is not skipped; cameras cannot rewind.
+    if (!is_camera_) {
+      capture_.set(cv::CAP_PROP_POS_FRAMES, 0);
+      frames_read_ = 0;
+    }
+  }
+  if (metadata_.width <= 0 || metadata_.height <= 0) {
+    throw VideoSourceError("Source '" + path_.string() +
+                           "' reports an invalid resolution (" +
+                           std::to_string(metadata_.width) + "x" +
+                           std::to_string(metadata_.height) + ").");
+  }
+}
 
 VideoSource::VideoSource(const std::filesystem::path& path) : path_(path) {
   if (path_.empty()) {
@@ -78,24 +107,33 @@ VideoSource::VideoSource(const std::filesystem::path& path) : path_(path) {
         "OpenCV build.");
   }
 
-  metadata_ = read_metadata(capture_);
-  if (metadata_.width <= 0 || metadata_.height <= 0) {
-    throw VideoSourceError("Video '" + path_.string() +
-                           "' reports an invalid resolution (" +
-                           std::to_string(metadata_.width) + "x" +
-                           std::to_string(metadata_.height) + ").");
+  finish_open();
+}
+
+VideoSource::VideoSource(int camera_index)
+    : path_("camera:" + std::to_string(camera_index)), is_camera_(true) {
+  if (camera_index < 0) {
+    throw VideoSourceError("Camera index must not be negative.");
   }
+  if (!capture_.open(camera_index, cv::CAP_ANY)) {
+    throw VideoSourceError("Failed to open camera index " +
+                           std::to_string(camera_index) +
+                           ". Check that the device is connected and free.");
+  }
+  finish_open();
 }
 
 VideoSource::VideoSource(VideoSource&& other) noexcept
     : path_(std::move(other.path_)),
       capture_(other.capture_),
       metadata_(std::move(other.metadata_)),
-      frames_read_(other.frames_read_) {
+      frames_read_(other.frames_read_),
+      is_camera_(other.is_camera_) {
   // cv::VideoCapture shares its decoder through a reference counted pointer,
   // so dropping the moved-from handle leaves this instance fully functional.
   other.capture_.release();
   other.frames_read_ = 0;
+  other.is_camera_ = false;
 }
 
 VideoSource& VideoSource::operator=(VideoSource&& other) noexcept {
@@ -105,8 +143,10 @@ VideoSource& VideoSource::operator=(VideoSource&& other) noexcept {
     capture_ = other.capture_;
     metadata_ = std::move(other.metadata_);
     frames_read_ = other.frames_read_;
+    is_camera_ = other.is_camera_;
     other.capture_.release();
     other.frames_read_ = 0;
+    other.is_camera_ = false;
   }
   return *this;
 }
