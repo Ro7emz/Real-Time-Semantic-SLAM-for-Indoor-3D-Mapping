@@ -25,6 +25,13 @@ class CalibrationError : public std::runtime_error {
       : std::runtime_error(message) {}
 };
 
+/// Thrown when feature / matching settings are invalid.
+class FeatureConfigError : public std::runtime_error {
+ public:
+  explicit FeatureConfigError(const std::string& message)
+      : std::runtime_error(message) {}
+};
+
 /// Pinhole intrinsics of the recording device. Zeros for fx/fy mean the camera
 /// has not been calibrated yet. Stage 2 fills these from a chessboard capture.
 struct CameraConfig {
@@ -87,10 +94,45 @@ struct VideoConfig {
   bool undistort = false;
 };
 
+/// ORB detection, matching and optional fundamental-matrix RANSAC settings.
+/// Feature processing is disabled by default so Stage 1 commands stay unchanged.
+struct FeatureConfig {
+  bool enabled = false;
+
+  int max_features = 1000;
+  double scale_factor = 1.2;
+  int n_levels = 8;
+  int fast_threshold = 20;
+
+  /// Lowe ratio test threshold for KNN (k=2) matching. Typical range (0, 1).
+  double ratio = 0.75;
+
+  bool mutual = true;
+
+  /// Optional fundamental-matrix RANSAC to reject geometric outliers. This is
+  /// not pose estimation and does not require camera intrinsics.
+  bool ransac = true;
+  double ransac_reproj_threshold = 1.0;
+  double ransac_confidence = 0.99;
+
+  /// Minimum correspondences required before RANSAC is attempted.
+  int min_matches = 8;
+
+  bool draw_keypoints = false;
+  bool draw_matches = false;
+
+  /// Print per-frame feature stats every N frames (1 = every frame).
+  int stats_interval = 30;
+
+  /// @throws FeatureConfigError when any value is outside its valid range.
+  void validate() const;
+};
+
 /// Root configuration object. Defaults are usable without any file on disk.
 struct PipelineConfig {
   CameraConfig camera;
   VideoConfig video;
+  FeatureConfig features;
 
   /// Reads a configuration file in OpenCV FileStorage format (YAML or XML).
   /// Missing keys keep their default value.

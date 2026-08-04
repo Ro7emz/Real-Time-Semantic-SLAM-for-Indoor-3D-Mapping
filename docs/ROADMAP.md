@@ -27,16 +27,20 @@ Recover the intrinsics needed by every geometric step that follows.
 - `UndistortStage` with precomputed remap tables, opt-in via `--undistort`.
 
 Deliverables: `camera_calibration` application, `UndistortStage`, Stage 2 tests.
-Real-camera verification is left to the user with their own chessboard footage.
+Verified with synthetic tests and with one real phone-camera setup. Recalibrate
+for other devices or capture settings; keep device YAML files gitignored.
 
-## Stage 3 — Feature extraction and matching
+## Stage 3 — Feature extraction and matching (implemented)
 
-- ORB as the default detector and descriptor, with keypoint distribution control
-  across the image.
-- Descriptor matching with ratio test and cross check, plus geometric
-  verification.
-- A stage that visualises keypoints and matches, and a report of features per
-  frame and matching cost in milliseconds.
+- ORB detector and binary descriptors on each processed frame.
+- Consecutive-frame Hamming KNN matching with Lowe ratio, mutual consistency,
+  and duplicate-assignment prevention.
+- Optional fundamental-matrix RANSAC outlier filter (not pose / not VO).
+- Optional keypoint and match visualisation plus per-frame / summary statistics.
+- Disabled by default so Stage 1 behaviour is unchanged.
+
+Deliverables: `OrbExtractor`, `FeatureMatcher`, `FeatureMatchStage`, Stage 3
+tests. Calibration is optional here; Stage 4 metric VO will require it.
 
 ## Stage 4 — Visual Odometry
 

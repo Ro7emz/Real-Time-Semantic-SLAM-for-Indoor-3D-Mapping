@@ -1,5 +1,5 @@
-// Stage 1 baseline application: opens a video, decodes every frame, optionally
-// displays it, and reports stream properties together with timing statistics.
+// Video pipeline application (stages 1-3): decode, optional undistort, optional
+// ORB feature matching, optional display.
 
 #include <cstdlib>
 #include <exception>
@@ -17,6 +17,7 @@
 #include <opencv2/core.hpp>
 
 #include "rtslam/display_stage.hpp"
+#include "rtslam/feature_match_stage.hpp"
 #include "rtslam/pipeline_config.hpp"
 #include "rtslam/undistort_stage.hpp"
 #include "rtslam/video_pipeline.hpp"
@@ -29,8 +30,15 @@ struct CommandLine {
   std::optional<std::filesystem::path> config_path;
   std::optional<bool> display;
   std::optional<bool> undistort;
+  std::optional<bool> features;
+  std::optional<bool> draw_keypoints;
+  std::optional<bool> draw_matches;
+  std::optional<bool> mutual;
+  std::optional<bool> ransac;
+  std::optional<int> max_features;
   std::optional<int> max_frames;
   std::optional<double> scale;
+  std::optional<double> ratio;
   bool help = false;
 };
 
@@ -41,7 +49,7 @@ class UsageError : public std::runtime_error {
 };
 
 void print_usage(std::ostream& out, std::string_view program) {
-  out << "Real-Time Semantic SLAM :: video pipeline (stages 1-2)\n\n"
+  out << "Real-Time Semantic SLAM :: video pipeline (stages 1-3)\n\n"
       << "Usage:\n"
       << "  " << program << " <video-path> [options]\n\n"
       << "Options:\n"
@@ -52,15 +60,29 @@ void print_usage(std::ostream& out, std::string_view program) {
       << "  --undistort            Undistort frames using camera calibration "
          "from --config.\n"
       << "  --no-undistort         Force undistort off (default).\n"
+      << "  --features             Enable ORB detection and inter-frame "
+         "matching.\n"
+      << "  --no-features          Force features off (default).\n"
+      << "  --draw-keypoints       Overlay ORB keypoints (implies "
+         "--features).\n"
+      << "  --draw-matches         Overlay match lines / F-RANSAC colours "
+         "(implies --features).\n"
+      << "  --max-features <n>     ORB maximum features.\n"
+      << "  --ratio <r>            Lowe ratio in (0,1).\n"
+      << "  --mutual / --no-mutual Mutual consistency check.\n"
+      << "  --ransac / --no-ransac Fundamental-matrix RANSAC outlier filter.\n"
       << "  --config <path>        Load settings from an OpenCV FileStorage "
          "YAML file.\n"
       << "  --max-frames <n>       Stop after n frames (0 processes all).\n"
       << "  --scale <factor>       Scale factor for the display window.\n"
       << "  -h, --help             Show this message.\n\n"
-      << "Example:\n"
+      << "Examples:\n"
+      << "  " << program << " data/raw/apartment_walk.mp4\n"
       << "  " << program
-      << " data/raw/apartment_walk.mp4 --config config/camera_calib.yaml "
-         "--undistort --display\n";
+      << " data/raw/apartment_walk.mp4 --features --draw-matches --display\n"
+      << "  " << program
+      << " data/raw/room.mp4 --config config/camera_calib.yaml --undistort "
+         "--features --display\n";
 }
 
 std::string require_value(const std::vector<std::string>& args, std::size_t i,
@@ -115,6 +137,24 @@ CommandLine parse_command_line(const std::vector<std::string>& args) {
       cli.undistort = true;
     } else if (arg == "--no-undistort") {
       cli.undistort = false;
+    } else if (arg == "--features") {
+      cli.features = true;
+    } else if (arg == "--no-features") {
+      cli.features = false;
+    } else if (arg == "--draw-keypoints") {
+      cli.draw_keypoints = true;
+      cli.features = true;
+    } else if (arg == "--draw-matches") {
+      cli.draw_matches = true;
+      cli.features = true;
+    } else if (arg == "--mutual") {
+      cli.mutual = true;
+    } else if (arg == "--no-mutual") {
+      cli.mutual = false;
+    } else if (arg == "--ransac") {
+      cli.ransac = true;
+    } else if (arg == "--no-ransac") {
+      cli.ransac = false;
     } else if (arg == "--config") {
       cli.config_path = require_value(args, i, arg);
       ++i;
@@ -124,6 +164,12 @@ CommandLine parse_command_line(const std::vector<std::string>& args) {
         throw UsageError("Option '--max-frames' must not be negative.");
       }
       cli.max_frames = value;
+      ++i;
+    } else if (arg == "--max-features") {
+      cli.max_features = parse_int(require_value(args, i, arg), arg);
+      ++i;
+    } else if (arg == "--ratio") {
+      cli.ratio = parse_double(require_value(args, i, arg), arg);
       ++i;
     } else if (arg == "--scale") {
       const double value = parse_double(require_value(args, i, arg), arg);
@@ -202,7 +248,7 @@ void print_camera_info(const rtslam::CameraConfig& camera) {
       std::cout << "  calib RMS         : " << camera.rms_error << " px\n";
     }
   } else {
-    std::cout << "  intrinsics        : not calibrated yet\n";
+    std::cout << "  intrinsics        : not calibrated\n";
   }
 }
 
@@ -262,8 +308,32 @@ int main(int argc, char** argv) {
     // Command line arguments win over the configuration file.
     const bool display = cli.display.value_or(config.video.display);
     const bool undistort = cli.undistort.value_or(config.video.undistort);
+    bool features = cli.features.value_or(config.features.enabled);
     const double scale = cli.scale.value_or(config.video.display_scale);
     const int max_frames = cli.max_frames.value_or(config.video.max_frames);
+
+    if (cli.draw_keypoints) {
+      config.features.draw_keypoints = true;
+      features = true;
+    }
+    if (cli.draw_matches) {
+      config.features.draw_matches = true;
+      features = true;
+    }
+    if (cli.max_features) {
+      config.features.max_features = *cli.max_features;
+    }
+    if (cli.ratio) {
+      config.features.ratio = *cli.ratio;
+    }
+    if (cli.mutual) {
+      config.features.mutual = *cli.mutual;
+    }
+    if (cli.ransac) {
+      config.features.ransac = *cli.ransac;
+    }
+    config.features.enabled = features;
+    config.features.validate();
 
     if (undistort && !cli.config_path) {
       throw rtslam::CalibrationError(
@@ -281,11 +351,25 @@ int main(int argc, char** argv) {
     const double container_fps = source.metadata().fps;
     rtslam::VideoPipeline pipeline(std::move(source));
 
-    // Undistort before display so the window shows corrected frames.
+    // Order: undistort → features → display.
     if (undistort) {
       pipeline.add_stage(
           std::make_shared<rtslam::UndistortStage>(config.camera));
       std::cout << "Undistort stage enabled.\n";
+    }
+
+    std::shared_ptr<rtslam::FeatureMatchStage> feature_stage;
+    if (features) {
+      std::optional<rtslam::CameraConfig> camera_for_meta;
+      if (config.camera.is_calibrated()) {
+        camera_for_meta = config.camera;
+      }
+      feature_stage = std::make_shared<rtslam::FeatureMatchStage>(
+          config.features, camera_for_meta);
+      pipeline.add_stage(feature_stage);
+      std::cout << "Feature matching stage enabled"
+                << (config.features.ransac ? " (with F-RANSAC)" : "")
+                << ".\n";
     }
 
     std::shared_ptr<rtslam::DisplayStage> display_stage;
@@ -319,6 +403,9 @@ int main(int argc, char** argv) {
     return EXIT_SUCCESS;
   } catch (const rtslam::ConfigError& e) {
     std::cerr << "Configuration error: " << e.what() << '\n';
+    return EXIT_FAILURE;
+  } catch (const rtslam::FeatureConfigError& e) {
+    std::cerr << "Feature configuration error: " << e.what() << '\n';
     return EXIT_FAILURE;
   } catch (const rtslam::CalibrationError& e) {
     std::cerr << "Calibration error: " << e.what() << '\n';

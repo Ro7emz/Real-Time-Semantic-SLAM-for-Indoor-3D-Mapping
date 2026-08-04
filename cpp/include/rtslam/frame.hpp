@@ -7,7 +7,7 @@
 namespace rtslam {
 
 /// A single decoded video frame together with the metadata that later stages
-/// (visual odometry, mapping) need in order to relate frames in time.
+/// (feature matching, visual odometry, mapping) need in order to relate frames.
 struct Frame {
   cv::Mat image;
 
@@ -17,6 +17,15 @@ struct Frame {
   /// Presentation timestamp in milliseconds, as reported by the container.
   /// Falls back to index / fps when the container does not provide one.
   double timestamp_ms = 0.0;
+
+  /// Set by UndistortStage after a successful remap. False when undistortion
+  /// was not applied to this frame.
+  bool was_undistorted = false;
+
+  /// True when a validated CameraConfig was available to the pipeline for this
+  /// frame (for example after UndistortStage, or when FeatureMatchStage was
+  /// constructed with a calibrated camera). Never invents intrinsics.
+  bool has_valid_calibration = false;
 
   [[nodiscard]] bool empty() const noexcept { return image.empty(); }
 };

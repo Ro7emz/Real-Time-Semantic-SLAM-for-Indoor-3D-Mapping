@@ -8,13 +8,17 @@ objects, and places those objects into the map.
 C++ handles the classical computer vision and SLAM core, where per-frame latency
 matters. Python handles deep learning, experimentation and evaluation.
 
-**Status: stage 2 of 9.** The video pipeline and chessboard camera calibration /
-undistortion path are implemented. Visual odometry, SLAM and object detection
-are not implemented yet — see [docs/ROADMAP.md](docs/ROADMAP.md).
+**Status: stage 3 of 9.** Video pipeline, camera calibration / undistortion, and
+ORB feature detection with inter-frame matching are implemented. Visual
+odometry, SLAM and object detection are not implemented yet — see
+[docs/ROADMAP.md](docs/ROADMAP.md).
 
-Stage 2 has been verified with automated synthetic chessboard tests. It is
-**not** claimed camera-verified until you calibrate with real footage from the
-same phone/camera used for the room walkthrough.
+Stage 2 was verified with synthetic tests and with one real phone-camera
+setup (chessboard capture, calibration YAML load, resolution-matched
+undistortion over a full video). Calibration is device- and setting-specific:
+repeat it for a different camera, lens, resolution, orientation, zoom, focus
+mode, or capture crop/stabilization. Device calibration files such as
+`config/camera_calib.yaml` are gitignored and must not be committed.
 
 ## Repository layout
 
@@ -50,7 +54,7 @@ contents are never committed.
 | --- | --- | --- |
 | CMake | 3.16 or newer | Ships with Visual Studio on Windows. |
 | C++ compiler | C++17 | MSVC 2019+, GCC 9+ or Clang 10+. |
-| OpenCV | 4.x | Modules: `core`, `imgproc`, `highgui`, `videoio`, `calib3d`. |
+| OpenCV | 4.x | Modules: `core`, `imgproc`, `highgui`, `videoio`, `calib3d`, `features2d`. |
 | Python | 3.9 or newer | Only needed from stage 7 on. |
 
 Stage 1 is verified on Windows with Visual Studio Community 2026 (MSVC 19.51,
@@ -217,14 +221,17 @@ From a video:
 
 ```powershell
 .\build\bin\camera_calibration.exe --video data\raw\calib_chessboard.mp4 `
-    --board 9x6 --square-size 0.025 --min-views 12 `
+    --board 7x7 --square-size 0.035 --min-views 12 `
     --output config\camera_calib.yaml --name phone_main
 ```
+
+Use your board's inner-corner counts and measured square size. An 8×8-square
+board is `--board 7x7`.
 
 From a webcam:
 
 ```powershell
-.\build\bin\camera_calibration.exe --camera 0 --board 9x6 --square-size 0.025 `
+.\build\bin\camera_calibration.exe --camera 0 --board 7x7 --square-size 0.035 `
     --output config\camera_calib.yaml
 ```
 
@@ -249,6 +256,63 @@ If calibration is missing, or the stream resolution does not match the
 calibrated width/height, the program exits with a clear error instead of
 applying the wrong maps.
 
+Stage 2 was verified on one real phone-camera setup (matched resolution
+undistortion over a full capture). Recalibrate whenever the camera, lens,
+resolution, orientation, zoom, focus behaviour, or capture crop changes. Keep
+device YAML files local and gitignored.
+
+## Feature matching (stage 3)
+
+Stage 3 detects **ORB** keypoints and binary descriptors on each frame, then
+matches consecutive frames. Features are **disabled by default**, so the
+original Stage 1 command is unchanged.
+
+### Concepts
+
+- **ORB keypoints** are oriented FAST corners with a multi-scale pyramid.
+  **ORB descriptors** are 256-bit binary strings (BRIEF-like). Comparing them
+  with **Hamming distance** (bit mismatches) is fast and natural for binary
+  codes.
+- **KNN (k=2)** finds the two nearest neighbours of each current descriptor in
+  the previous frame. The **Lowe ratio test** keeps a match only when the best
+  distance is clearly better than the second best (`d1 < ratio * d2`), which
+  removes ambiguous matches.
+- **Mutual consistency** requires that A→B and B→A agree, and that each keypoint
+  is used at most once.
+- **Fundamental-matrix RANSAC** rejects correspondences that disagree with a
+  two-view projective model. It does **not** recover camera pose, scale, or a
+  trajectory — that is Stage 4 visual odometry, which will need calibration for
+  metric geometry. Stage 3 can run with or without calibration.
+- Matching alone is **not** visual odometry: it does not estimate motion or
+  build a map.
+
+### Run
+
+Without undistortion (no calibration required):
+
+```powershell
+.\build\bin\video_pipeline.exe data\raw\synthetic_walk.mp4 `
+    --features --draw-matches --display --max-frames 200
+```
+
+After a local calibration (same camera / resolution / orientation as the room
+video):
+
+```powershell
+.\build\bin\video_pipeline.exe data\raw\calib_chessboard.mp4 `
+    --config config\camera_calib.yaml --undistort `
+    --features --draw-keypoints --draw-matches --display
+```
+
+Useful flags: `--features` / `--no-features`, `--draw-keypoints`,
+`--draw-matches`, `--max-features`, `--ratio`, `--mutual` / `--no-mutual`,
+`--ransac` / `--no-ransac`. Tunables also live under the `features:` section of
+`config/default.yaml`.
+
+On-screen: cyan keypoints, green F-RANSAC inlier match lines, red rejected
+matches, plus a compact stats banner. The console prints periodic feature stats
+and a run summary when the stage finishes.
+
 ### Tests
 
 ```powershell
@@ -256,16 +320,21 @@ applying the wrong maps.
 ctest --test-dir build --output-on-failure
 # or:
 .\build\bin\stage2_tests.exe
+.\build\bin\stage3_tests.exe
 ```
+
+Stage 3 tests use only synthetic images and an explicit synthetic camera model.
+They never read `config/camera_calib.yaml`.
 
 ## Configuration
 
 `config/default.yaml` is a documented sample. Its `camera` intrinsics stay at
 zero — do not invent fake values there. Run `camera_calibration` and point
 `--config` at the generated file (for example `config/camera_calib.yaml`, which
-is a local artifact). The `video` section controls display and undistort.
-Command line flags override file values. Copy machine-specific settings to
-`config/local.yaml` (git-ignored).
+is a local artifact). The `video` section controls display and undistort; the
+`features` section controls ORB matching (off by default). Command line flags
+override file values. Copy machine-specific settings to `config/local.yaml`
+(git-ignored).
 
 ## Python environment
 

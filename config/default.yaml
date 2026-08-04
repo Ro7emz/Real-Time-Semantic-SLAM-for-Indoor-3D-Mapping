@@ -6,7 +6,8 @@
 # Pass this file with: video_pipeline <video> --config config/default.yaml
 #
 # Do NOT invent camera intrinsics here. Run camera_calibration against your
-# real chessboard footage and point --config at the generated YAML instead.
+# real chessboard footage and point --config at the generated YAML instead
+# (for example config/camera_calib.yaml, which is gitignored).
 
 camera:
    # Free form label describing the recording device.
@@ -42,3 +43,25 @@ video:
    # Apply UndistortStage. Requires a calibrated camera section. Default off.
    # Overridden by --undistort / --no-undistort.
    undistort: 0
+
+features:
+   # ORB detection + inter-frame matching. Default off so Stage 1 stays unchanged.
+   # Overridden by --features / --no-features.
+   enabled: 0
+   max_features: 1000
+   scale_factor: 1.2
+   n_levels: 8
+   fast_threshold: 20
+   # Lowe ratio for KNN (k=2) Hamming matches. Must be in (0, 1).
+   ratio: 0.75
+   # Require A->B and B->A agreement and unique assignments.
+   mutual: 1
+   # Fundamental-matrix RANSAC outlier filter (not pose / not VO).
+   ransac: 1
+   ransac_reproj_threshold: 1.0
+   ransac_confidence: 0.99
+   min_matches: 8
+   draw_keypoints: 0
+   draw_matches: 0
+   # Print feature stats every N frames (0 = silent per-frame log).
+   stats_interval: 30

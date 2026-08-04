@@ -13,7 +13,7 @@ if(NOT DEFINED PROJECT_NAME)
 endif()
 
 find_package(OpenCV REQUIRED COMPONENTS
-    core imgproc highgui videoio calib3d)
+    core imgproc highgui videoio calib3d features2d)
 message(STATUS "  OpenCV     : ${OpenCV_VERSION} (${OpenCV_DIR})")
 
 # Warning flags shared by every target in this directory.
@@ -40,6 +40,8 @@ add_library(rtslam_core STATIC
     src/pipeline_config.cpp
     src/camera_calibration.cpp
     src/undistort_stage.cpp
+    src/orb_features.cpp
+    src/feature_match_stage.cpp
 )
 
 target_include_directories(rtslam_core
@@ -74,4 +76,9 @@ if(RTSLAM_BUILD_TESTS)
     target_link_libraries(stage2_tests PRIVATE rtslam_core)
     target_compile_options(stage2_tests PRIVATE ${RTSLAM_WARNING_FLAGS})
     add_test(NAME stage2_tests COMMAND stage2_tests)
+
+    add_executable(stage3_tests tests/stage3_tests.cpp)
+    target_link_libraries(stage3_tests PRIVATE rtslam_core)
+    target_compile_options(stage3_tests PRIVATE ${RTSLAM_WARNING_FLAGS})
+    add_test(NAME stage3_tests COMMAND stage3_tests)
 endif()

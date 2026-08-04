@@ -47,6 +47,8 @@ bool UndistortStage::process(Frame& frame) {
 
   cv::remap(frame.image, undistorted_, map1_, map2_, cv::INTER_LINEAR);
   frame.image = undistorted_;
+  frame.was_undistorted = true;
+  frame.has_valid_calibration = true;
   return true;
 }
 
