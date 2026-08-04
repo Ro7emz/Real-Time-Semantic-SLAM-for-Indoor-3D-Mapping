@@ -1,0 +1,305 @@
+// Stage 1 baseline application: opens a video, decodes every frame, optionally
+// displays it, and reports stream properties together with timing statistics.
+
+#include <cstdlib>
+#include <exception>
+#include <filesystem>
+#include <iomanip>
+#include <iostream>
+#include <memory>
+#include <optional>
+#include <sstream>
+#include <stdexcept>
+#include <string>
+#include <string_view>
+#include <vector>
+
+#include <opencv2/core.hpp>
+
+#include "rtslam/display_stage.hpp"
+#include "rtslam/pipeline_config.hpp"
+#include "rtslam/video_pipeline.hpp"
+#include "rtslam/video_source.hpp"
+
+namespace {
+
+struct CommandLine {
+  std::filesystem::path video_path;
+  std::optional<std::filesystem::path> config_path;
+  std::optional<bool> display;
+  std::optional<int> max_frames;
+  std::optional<double> scale;
+  bool help = false;
+};
+
+class UsageError : public std::runtime_error {
+ public:
+  explicit UsageError(const std::string& message)
+      : std::runtime_error(message) {}
+};
+
+void print_usage(std::ostream& out, std::string_view program) {
+  out << "Real-Time Semantic SLAM :: video pipeline (stage 1)\n\n"
+      << "Usage:\n"
+      << "  " << program << " <video-path> [options]\n\n"
+      << "Options:\n"
+      << "  --display              Show the frames in a window (Esc or q to "
+         "stop).\n"
+      << "  --no-display           Force display off, overriding the config "
+         "file.\n"
+      << "  --config <path>        Load settings from an OpenCV FileStorage "
+         "YAML file.\n"
+      << "  --max-frames <n>       Stop after n frames (0 processes all).\n"
+      << "  --scale <factor>       Scale factor for the display window.\n"
+      << "  -h, --help             Show this message.\n\n"
+      << "Example:\n"
+      << "  " << program
+      << " data/raw/apartment_walk.mp4 --config config/default.yaml "
+         "--display\n";
+}
+
+std::string require_value(const std::vector<std::string>& args, std::size_t i,
+                          const std::string& flag) {
+  if (i + 1 >= args.size()) {
+    throw UsageError("Option '" + flag + "' requires a value.");
+  }
+  return args[i + 1];
+}
+
+int parse_int(const std::string& text, const std::string& flag) {
+  try {
+    std::size_t consumed = 0;
+    const int value = std::stoi(text, &consumed);
+    if (consumed != text.size()) {
+      throw std::invalid_argument("trailing characters");
+    }
+    return value;
+  } catch (const std::exception&) {
+    throw UsageError("Option '" + flag + "' expects an integer, got '" + text +
+                     "'.");
+  }
+}
+
+double parse_double(const std::string& text, const std::string& flag) {
+  try {
+    std::size_t consumed = 0;
+    const double value = std::stod(text, &consumed);
+    if (consumed != text.size()) {
+      throw std::invalid_argument("trailing characters");
+    }
+    return value;
+  } catch (const std::exception&) {
+    throw UsageError("Option '" + flag + "' expects a number, got '" + text +
+                     "'.");
+  }
+}
+
+CommandLine parse_command_line(const std::vector<std::string>& args) {
+  CommandLine cli;
+
+  for (std::size_t i = 0; i < args.size(); ++i) {
+    const std::string& arg = args[i];
+
+    if (arg == "-h" || arg == "--help") {
+      cli.help = true;
+    } else if (arg == "--display") {
+      cli.display = true;
+    } else if (arg == "--no-display") {
+      cli.display = false;
+    } else if (arg == "--config") {
+      cli.config_path = require_value(args, i, arg);
+      ++i;
+    } else if (arg == "--max-frames") {
+      const int value = parse_int(require_value(args, i, arg), arg);
+      if (value < 0) {
+        throw UsageError("Option '--max-frames' must not be negative.");
+      }
+      cli.max_frames = value;
+      ++i;
+    } else if (arg == "--scale") {
+      const double value = parse_double(require_value(args, i, arg), arg);
+      if (!(value > 0.0)) {
+        throw UsageError("Option '--scale' must be greater than 0.");
+      }
+      cli.scale = value;
+      ++i;
+    } else if (!arg.empty() && arg.front() == '-') {
+      throw UsageError("Unknown option '" + arg + "'.");
+    } else if (cli.video_path.empty()) {
+      cli.video_path = arg;
+    } else {
+      throw UsageError("Unexpected extra argument '" + arg +
+                       "'. Only one video path is accepted.");
+    }
+  }
+
+  if (!cli.help && cli.video_path.empty()) {
+    throw UsageError("No video path was given.");
+  }
+  return cli;
+}
+
+std::string format_duration(double seconds) {
+  if (seconds <= 0.0) {
+    return "unknown";
+  }
+  const int total = static_cast<int>(seconds);
+  std::ostringstream out;
+  out << total / 60 << "m " << std::setw(2) << std::setfill('0') << total % 60
+      << "s";
+  return out.str();
+}
+
+void print_video_info(const rtslam::VideoSource& source) {
+  const rtslam::VideoMetadata& meta = source.metadata();
+  std::cout << "Video\n"
+            << "  path              : " << source.path().string() << '\n'
+            << "  resolution        : " << meta.width << " x " << meta.height
+            << '\n';
+
+  std::cout << "  fps (container)   : ";
+  if (meta.fps > 0.0) {
+    std::cout << std::fixed << std::setprecision(2) << meta.fps << '\n';
+  } else {
+    std::cout << "unknown\n";
+  }
+
+  std::cout << "  frames (reported) : ";
+  if (meta.reported_frame_count > 0) {
+    std::cout << meta.reported_frame_count << '\n';
+  } else {
+    std::cout << "unknown\n";
+  }
+
+  std::cout << "  duration          : "
+            << format_duration(meta.duration_seconds()) << '\n'
+            << "  codec             : "
+            << (meta.fourcc.empty() ? "unknown" : meta.fourcc) << '\n';
+}
+
+void print_camera_info(const rtslam::CameraConfig& camera) {
+  std::cout << "Camera\n"
+            << "  name              : "
+            << (camera.name.empty() ? "unnamed" : camera.name) << '\n';
+  if (camera.is_calibrated()) {
+    std::cout << std::fixed << std::setprecision(3)
+              << "  intrinsics        : fx=" << camera.fx
+              << " fy=" << camera.fy << " cx=" << camera.cx
+              << " cy=" << camera.cy << '\n'
+              << "  distortion coeffs : " << camera.distortion.size() << '\n';
+  } else {
+    std::cout << "  intrinsics        : not calibrated yet (stage 2)\n";
+  }
+}
+
+void print_stats(const rtslam::PipelineStats& stats, double container_fps,
+                 bool display_enabled) {
+  std::cout << "Processing\n"
+            << "  frames decoded    : " << stats.frames_processed << '\n'
+            << std::fixed << std::setprecision(3)
+            << "  avg decode        : " << stats.avg_decode_ms() << " ms\n"
+            << "  avg stages        : " << stats.avg_stages_ms() << " ms\n"
+            << "  avg per frame     : " << stats.avg_frame_ms() << " ms\n"
+            << std::setprecision(2)
+            << "  total time        : " << stats.total_wall_ms / 1000.0
+            << " s\n"
+            << "  achieved fps      : " << stats.achieved_fps() << '\n';
+
+  if (container_fps > 0.0 && stats.achieved_fps() > 0.0) {
+    std::cout << "  real-time factor  : "
+              << stats.achieved_fps() / container_fps << " x\n";
+  }
+  if (display_enabled) {
+    std::cout << "  note              : display mode adds GUI and waitKey "
+                 "overhead; measure throughput without --display\n";
+  }
+}
+
+}  // namespace
+
+int main(int argc, char** argv) {
+  const std::string program =
+      argc > 0 ? std::filesystem::path(argv[0]).filename().string()
+               : "video_pipeline";
+  const std::vector<std::string> args(argv + (argc > 0 ? 1 : 0), argv + argc);
+
+  CommandLine cli;
+  try {
+    cli = parse_command_line(args);
+  } catch (const UsageError& e) {
+    std::cerr << "Error: " << e.what() << "\n\n";
+    print_usage(std::cerr, program);
+    return EXIT_FAILURE;
+  }
+
+  if (cli.help) {
+    print_usage(std::cout, program);
+    return EXIT_SUCCESS;
+  }
+
+  try {
+    rtslam::PipelineConfig config;
+    if (cli.config_path) {
+      config = rtslam::PipelineConfig::load(*cli.config_path);
+      std::cout << "Loaded configuration from " << cli.config_path->string()
+                << "\n\n";
+    }
+
+    // Command line arguments win over the configuration file.
+    const bool display = cli.display.value_or(config.video.display);
+    const double scale = cli.scale.value_or(config.video.display_scale);
+    const int max_frames = cli.max_frames.value_or(config.video.max_frames);
+
+    rtslam::VideoSource source(cli.video_path);
+    print_video_info(source);
+    if (cli.config_path) {
+      print_camera_info(config.camera);
+    }
+    std::cout << std::endl;
+
+    const double container_fps = source.metadata().fps;
+    rtslam::VideoPipeline pipeline(std::move(source));
+
+    std::shared_ptr<rtslam::DisplayStage> display_stage;
+    if (display) {
+      rtslam::DisplayStage::Options options;
+      options.scale = scale;
+      options.wait_key_ms = config.video.wait_key_ms;
+      display_stage = std::make_shared<rtslam::DisplayStage>(options);
+      pipeline.add_stage(display_stage);
+    }
+
+    const rtslam::PipelineStats stats = pipeline.run(max_frames);
+
+    if (stats.frames_processed == 0) {
+      std::cerr << "Error: no frames could be decoded from '"
+                << cli.video_path.string()
+                << "'. The file may be truncated or use an unsupported codec.\n";
+      return EXIT_FAILURE;
+    }
+
+    print_stats(stats, container_fps, display);
+
+    if (display_stage && display_stage->aborted_by_user()) {
+      std::cout << "\nRun stopped by user after " << stats.frames_processed
+                << " frames.\n";
+    } else if (max_frames > 0 && stats.frames_processed >= max_frames) {
+      std::cout << "\nStopped at the --max-frames limit of " << max_frames
+                << ".\n";
+    }
+
+    return EXIT_SUCCESS;
+  } catch (const rtslam::ConfigError& e) {
+    std::cerr << "Configuration error: " << e.what() << '\n';
+    return EXIT_FAILURE;
+  } catch (const rtslam::VideoSourceError& e) {
+    std::cerr << "Video error: " << e.what() << '\n';
+    return EXIT_FAILURE;
+  } catch (const cv::Exception& e) {
+    std::cerr << "OpenCV error: " << e.what() << '\n';
+    return EXIT_FAILURE;
+  } catch (const std::exception& e) {
+    std::cerr << "Unexpected error: " << e.what() << '\n';
+    return EXIT_FAILURE;
+  }
+}

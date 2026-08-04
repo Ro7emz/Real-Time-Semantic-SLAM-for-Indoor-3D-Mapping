@@ -1,0 +1,79 @@
+# Roadmap
+
+Nine stages from a plain video reader to a semantic 3D map. Each stage is meant
+to be usable on its own and to leave the previous stages working.
+
+## Stage 1 — Video pipeline (implemented)
+
+Read a video reliably and know what the input actually is.
+
+- `VideoSource` opens a file and reports resolution, frame rate, frame count and
+  codec, failing with a clear message when the input is missing or undecodable.
+- `VideoPipeline` decodes every frame, pushes it through an ordered list of
+  stages and measures decode time, stage time and achieved throughput.
+- `DisplayStage` renders frames on request and lets the user abort a run.
+
+Deliverable: `video_pipeline` application. Baseline timings for later
+comparison.
+
+## Stage 2 — Camera calibration
+
+Recover the intrinsics needed by every geometric step that follows.
+
+- Chessboard or ChArUco capture helper, intrinsic and distortion estimation,
+  reprojection error report.
+- Results stored in the `camera` section of a config file, so the pipeline picks
+  them up without code changes.
+- Undistortion added as a pipeline stage.
+
+## Stage 3 — Feature extraction and matching
+
+- ORB as the default detector and descriptor, with keypoint distribution control
+  across the image.
+- Descriptor matching with ratio test and cross check, plus geometric
+  verification.
+- A stage that visualises keypoints and matches, and a report of features per
+  frame and matching cost in milliseconds.
+
+## Stage 4 — Visual Odometry
+
+- Essential matrix estimation with RANSAC, pose recovery, and triangulation of
+  matched points.
+- Scale-consistent frame-to-frame tracking with keyframe selection.
+- Trajectory written to `outputs/trajectories/` in a format that can be plotted
+  and compared from Python.
+
+## Stage 5 — Sparse 3D mapping
+
+- Map points with observations from multiple keyframes.
+- Local bundle adjustment over a sliding window of keyframes.
+- Point cloud export to `outputs/maps/` for external viewers.
+
+## Stage 6 — SLAM and loop closure
+
+- Place recognition over a bag-of-words vocabulary built from ORB descriptors.
+- Loop candidate verification, pose graph construction and global optimisation.
+- Relocalisation after tracking loss, and drift measured before and after loop
+  closure.
+
+## Stage 7 — Python object detection and tracking
+
+- Detection of indoor objects (doors, chairs, tables, monitors, appliances) on
+  sampled frames.
+- Multi-object tracking to keep identities stable across frames.
+- Detections exchanged with the C++ side through a documented file or IPC
+  format, keeping the deep learning environment separate from the SLAM core.
+
+## Stage 8 — Semantic 3D mapping
+
+- Association of 2D detections with map points across multiple views.
+- Object-level fusion into 3D positions and extents, with class voting over
+  observations.
+- A semantic map combining geometry and object labels, exported for viewing.
+
+## Stage 9 — Performance optimization
+
+- Profiling of the full pipeline to find the real bottlenecks.
+- Parallelism between decoding, tracking and mapping; optional GPU paths.
+- Memory and accuracy trade-offs measured against the stage 1 and stage 4
+  baselines, targeting real-time operation on a laptop.

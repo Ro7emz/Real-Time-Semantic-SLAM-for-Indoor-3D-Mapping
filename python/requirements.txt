@@ -1,0 +1,16 @@
+# Python side of the project: experimentation, evaluation and, from stage 7 on,
+# object detection and tracking. Install with:
+#   pip install -r python/requirements.txt
+#
+# Deep learning packages (torch, ultralytics) are intentionally left out until
+# stage 7 so that the environment stays small; add them when that stage starts.
+
+numpy>=1.26
+opencv-python>=4.9
+matplotlib>=3.8
+pyyaml>=6.0
+scipy>=1.11
+tqdm>=4.66
+
+# Notebook environment for experiments under python/notebooks/.
+jupyterlab>=4.1

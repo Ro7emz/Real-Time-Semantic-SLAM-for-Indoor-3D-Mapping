@@ -1,0 +1,31 @@
+%YAML:1.0
+---
+# Sample configuration for the video pipeline.
+# The format is OpenCV FileStorage YAML, which is what cv::FileStorage reads.
+# Booleans are written as 0 or 1. Any key may be omitted to keep its default.
+# Pass this file with: video_pipeline <video> --config config/default.yaml
+
+camera:
+   # Free form label describing the recording device.
+   name: "generic_handheld"
+   # Resolution the intrinsics below were calibrated at.
+   width: 1920
+   height: 1080
+   # Pinhole intrinsics in pixels. Zeros mean "not calibrated yet"; they will be
+   # filled in by the camera calibration stage.
+   fx: 0.0
+   fy: 0.0
+   cx: 0.0
+   cy: 0.0
+   # OpenCV distortion coefficients: k1, k2, p1, p2, k3.
+   distortion: [ 0.0, 0.0, 0.0, 0.0, 0.0 ]
+
+video:
+   # Show frames in a window. Overridden by --display / --no-display.
+   display: 0
+   # Uniform scale of the display window. Overridden by --scale.
+   display_scale: 1.0
+   # Frames to process, 0 means the whole video. Overridden by --max-frames.
+   max_frames: 0
+   # Milliseconds passed to cv::waitKey while displaying. Must be >= 1.
+   wait_key_ms: 1

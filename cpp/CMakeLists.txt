@@ -1,0 +1,59 @@
+cmake_minimum_required(VERSION 3.16)
+
+# Allows this directory to be configured directly, not only through the root
+# CMakeLists.txt.
+if(NOT DEFINED PROJECT_NAME)
+    project(rtslam_cpp VERSION 0.1.0 LANGUAGES CXX)
+    set(CMAKE_CXX_STANDARD 17)
+    set(CMAKE_CXX_STANDARD_REQUIRED ON)
+    set(CMAKE_CXX_EXTENSIONS OFF)
+    option(RTSLAM_BUILD_APPS "Build the command line applications" ON)
+    option(RTSLAM_WARNINGS_AS_ERRORS "Treat compiler warnings as errors" OFF)
+endif()
+
+find_package(OpenCV REQUIRED COMPONENTS core imgproc highgui videoio)
+message(STATUS "  OpenCV     : ${OpenCV_VERSION} (${OpenCV_DIR})")
+
+# Warning flags shared by every target in this directory.
+if(MSVC)
+    set(RTSLAM_WARNING_FLAGS /W4 /permissive-)
+    if(RTSLAM_WARNINGS_AS_ERRORS)
+        list(APPEND RTSLAM_WARNING_FLAGS /WX)
+    endif()
+else()
+    set(RTSLAM_WARNING_FLAGS -Wall -Wextra -Wpedantic -Wshadow
+                             -Wnon-virtual-dtor)
+    if(RTSLAM_WARNINGS_AS_ERRORS)
+        list(APPEND RTSLAM_WARNING_FLAGS -Werror)
+    endif()
+endif()
+
+# ----------------------------------------------------------------------------
+# rtslam_core: reusable building blocks shared by all applications.
+# ----------------------------------------------------------------------------
+add_library(rtslam_core STATIC
+    src/video_source.cpp
+    src/video_pipeline.cpp
+    src/display_stage.cpp
+    src/pipeline_config.cpp
+)
+
+target_include_directories(rtslam_core
+    PUBLIC $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
+)
+
+# Silences warnings coming from OpenCV headers themselves.
+target_include_directories(rtslam_core SYSTEM PUBLIC ${OpenCV_INCLUDE_DIRS})
+
+target_link_libraries(rtslam_core PUBLIC ${OpenCV_LIBS})
+target_compile_options(rtslam_core PRIVATE ${RTSLAM_WARNING_FLAGS})
+set_target_properties(rtslam_core PROPERTIES POSITION_INDEPENDENT_CODE ON)
+
+# ----------------------------------------------------------------------------
+# Applications
+# ----------------------------------------------------------------------------
+if(RTSLAM_BUILD_APPS)
+    add_executable(video_pipeline apps/video_pipeline_app.cpp)
+    target_link_libraries(video_pipeline PRIVATE rtslam_core)
+    target_compile_options(video_pipeline PRIVATE ${RTSLAM_WARNING_FLAGS})
+endif()
