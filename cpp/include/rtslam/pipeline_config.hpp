@@ -32,6 +32,21 @@ class FeatureConfigError : public std::runtime_error {
       : std::runtime_error(message) {}
 };
 
+/// Thrown when visual-odometry settings are invalid.
+class VisualOdometryConfigError : public std::runtime_error {
+ public:
+  explicit VisualOdometryConfigError(const std::string& message)
+      : std::runtime_error(message) {}
+};
+
+/// Thrown by visual-odometry stages when runtime preconditions fail
+/// (missing calibration, frame not undistorted, etc.).
+class VisualOdometryError : public std::runtime_error {
+ public:
+  explicit VisualOdometryError(const std::string& message)
+      : std::runtime_error(message) {}
+};
+
 /// Pinhole intrinsics of the recording device. Zeros for fx/fy mean the camera
 /// has not been calibrated yet. Stage 2 fills these from a chessboard capture.
 struct CameraConfig {
@@ -128,11 +143,79 @@ struct FeatureConfig {
   void validate() const;
 };
 
+/// Calibrated monocular visual odometry settings. Disabled by default so
+/// Stages 1–3 remain unchanged. When enabled, requires UndistortStage and
+/// FeatureMatchStage. Accumulated translation is a unit-step / direction-only
+/// diagnostic — not metres and not a scale-consistent path.
+struct VisualOdometryConfig {
+  bool enabled = false;
+
+  /// Minimum Stage 3 correspondences before essential-matrix estimation.
+  int min_matches = 12;
+
+  double essential_ransac_threshold = 1.0;  // pixels (normalized internally by OpenCV)
+  double essential_ransac_confidence = 0.999;
+
+  int min_essential_inliers = 10;
+  double min_inlier_ratio = 0.4;
+
+  /// Minimum recoverPose cheirality / positive-depth inliers.
+  int min_cheirality_inliers = 8;
+
+  /// Minimum median triangulation angle (degrees) between viewing rays.
+  double min_parallax_deg = 0.5;
+
+  /// Reject frame-to-frame rotations larger than this (degrees).
+  double max_rotation_deg = 30.0;
+
+  /// Median pixel displacement below this → treat as stationary / duplicate.
+  double max_stationary_median_flow_px = 0.5;
+
+  /// If true, compare homography vs essential inliers and reject planar scenes.
+  bool check_planar_degeneracy = true;
+
+  /// Reject when H-inliers / max(E-inliers,1) exceeds this ratio.
+  double planar_h_over_e_ratio = 1.25;
+
+  /// Minimum H inliers before the planar ratio test is considered.
+  int planar_min_h_inliers = 20;
+
+  /// Keyframe: create when rotation since last keyframe exceeds this (deg).
+  double keyframe_min_rotation_deg = 5.0;
+
+  /// Keyframe: create when unit-step path length since last KF exceeds this.
+  double keyframe_min_translation = 0.3;
+
+  /// Keyframe: create after this many tracked frames since last KF.
+  int keyframe_max_frames = 15;
+
+  /// Keyframe: create when essential inliers drop below this fraction of the
+  /// previous keyframe's inlier count.
+  double keyframe_inlier_drop_ratio = 0.5;
+
+  /// Consecutive rejected motions before declaring Lost.
+  int lost_after_rejects = 8;
+
+  /// After Lost, require this many accepted poses to return to Tracking.
+  int reinit_accepted_needed = 2;
+
+  bool draw_trajectory = false;
+
+  /// Empty → default path under outputs/trajectories/ when VO is enabled.
+  std::string trajectory_output;
+
+  int stats_interval = 30;
+
+  /// @throws VisualOdometryConfigError when any value is outside its range.
+  void validate() const;
+};
+
 /// Root configuration object. Defaults are usable without any file on disk.
 struct PipelineConfig {
   CameraConfig camera;
   VideoConfig video;
   FeatureConfig features;
+  VisualOdometryConfig vo;
 
   /// Reads a configuration file in OpenCV FileStorage format (YAML or XML).
   /// Missing keys keep their default value.

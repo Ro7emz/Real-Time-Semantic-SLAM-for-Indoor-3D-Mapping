@@ -55,6 +55,8 @@ class FeatureMatchStage final : public FrameProcessor {
   OrbExtractor extractor_;
   FeatureMatcher matcher_;
   FrameFeatures prev_;
+  std::int64_t prev_index_ = -1;
+  double prev_timestamp_ms_ = 0.0;
   bool has_prev_ = false;
   FeatureMatchStats last_stats_;
   RunTotals totals_;

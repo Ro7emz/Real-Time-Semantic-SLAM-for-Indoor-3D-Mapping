@@ -4,6 +4,8 @@
 
 #include <opencv2/core.hpp>
 
+#include "rtslam/frame_correspondences.hpp"
+
 namespace rtslam {
 
 /// A single decoded video frame together with the metadata that later stages
@@ -26,6 +28,11 @@ struct Frame {
   /// frame (for example after UndistortStage, or when FeatureMatchStage was
   /// constructed with a calibrated camera). Never invents intrinsics.
   bool has_valid_calibration = false;
+
+  /// Consecutive-frame matches written by FeatureMatchStage (cleared or
+  /// replaced every frame). Empty / invalid when features are off or no
+  /// previous frame exists yet.
+  FrameCorrespondences correspondences;
 
   [[nodiscard]] bool empty() const noexcept { return image.empty(); }
 };

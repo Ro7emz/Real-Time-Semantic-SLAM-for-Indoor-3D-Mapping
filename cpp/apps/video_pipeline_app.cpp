@@ -1,5 +1,6 @@
-// Video pipeline application (stages 1-3): decode, optional undistort, optional
-// ORB feature matching, optional display.
+// Video pipeline application (stages 1-4): decode, optional undistort,
+// optional ORB feature matching, optional calibrated monocular VO, optional
+// display.
 
 #include <cstdlib>
 #include <exception>
@@ -22,6 +23,7 @@
 #include "rtslam/undistort_stage.hpp"
 #include "rtslam/video_pipeline.hpp"
 #include "rtslam/video_source.hpp"
+#include "rtslam/visual_odometry_stage.hpp"
 
 namespace {
 
@@ -31,14 +33,22 @@ struct CommandLine {
   std::optional<bool> display;
   std::optional<bool> undistort;
   std::optional<bool> features;
+  std::optional<bool> vo;
   std::optional<bool> draw_keypoints;
   std::optional<bool> draw_matches;
+  std::optional<bool> draw_trajectory;
   std::optional<bool> mutual;
   std::optional<bool> ransac;
   std::optional<int> max_features;
   std::optional<int> max_frames;
+  std::optional<int> min_matches;
   std::optional<double> scale;
   std::optional<double> ratio;
+  std::optional<double> essential_ransac_threshold;
+  std::optional<double> essential_ransac_confidence;
+  std::optional<double> min_parallax;
+  std::optional<double> max_rotation;
+  std::optional<std::string> trajectory_output;
   bool help = false;
 };
 
@@ -49,7 +59,7 @@ class UsageError : public std::runtime_error {
 };
 
 void print_usage(std::ostream& out, std::string_view program) {
-  out << "Real-Time Semantic SLAM :: video pipeline (stages 1-3)\n\n"
+  out << "Real-Time Semantic SLAM :: video pipeline (stages 1-4)\n\n"
       << "Usage:\n"
       << "  " << program << " <video-path> [options]\n\n"
       << "Options:\n"
@@ -63,6 +73,13 @@ void print_usage(std::ostream& out, std::string_view program) {
       << "  --features             Enable ORB detection and inter-frame "
          "matching.\n"
       << "  --no-features          Force features off (default).\n"
+      << "  --vo                   Enable calibrated monocular visual "
+         "odometry (implies --features; requires --config and --undistort).\n"
+      << "  --no-vo                Force VO off (default).\n"
+      << "  --trajectory-output <path>  CSV path for the diagnostic "
+         "trajectory (VO only).\n"
+      << "  --draw-trajectory      Overlay top-down unit-step X-Z path "
+         "(implies --vo).\n"
       << "  --draw-keypoints       Overlay ORB keypoints (implies "
          "--features).\n"
       << "  --draw-matches         Overlay match lines / F-RANSAC colours "
@@ -71,18 +88,27 @@ void print_usage(std::ostream& out, std::string_view program) {
       << "  --ratio <r>            Lowe ratio in (0,1).\n"
       << "  --mutual / --no-mutual Mutual consistency check.\n"
       << "  --ransac / --no-ransac Fundamental-matrix RANSAC outlier filter.\n"
+      << "  --min-matches <n>      Minimum correspondences for VO.\n"
+      << "  --essential-threshold <px>  Essential-matrix RANSAC threshold.\n"
+      << "  --essential-confidence <c>  Essential-matrix RANSAC confidence.\n"
+      << "  --min-parallax <deg>   Minimum median parallax for VO.\n"
+      << "  --max-rotation <deg>   Maximum accepted frame-to-frame rotation.\n"
       << "  --config <path>        Load settings from an OpenCV FileStorage "
          "YAML file.\n"
       << "  --max-frames <n>       Stop after n frames (0 processes all).\n"
       << "  --scale <factor>       Scale factor for the display window.\n"
       << "  -h, --help             Show this message.\n\n"
+      << "Notes:\n"
+      << "  VO translation is a unit-step / direction-only diagnostic — NOT "
+         "metres.\n"
+      << "  Stages 1-3 stay unchanged when --vo is omitted.\n\n"
       << "Examples:\n"
       << "  " << program << " data/raw/apartment_walk.mp4\n"
       << "  " << program
       << " data/raw/apartment_walk.mp4 --features --draw-matches --display\n"
       << "  " << program
       << " data/raw/room.mp4 --config config/camera_calib.yaml --undistort "
-         "--features --display\n";
+         "--vo --draw-trajectory --display\n";
 }
 
 std::string require_value(const std::vector<std::string>& args, std::size_t i,
@@ -141,6 +167,13 @@ CommandLine parse_command_line(const std::vector<std::string>& args) {
       cli.features = true;
     } else if (arg == "--no-features") {
       cli.features = false;
+    } else if (arg == "--vo") {
+      cli.vo = true;
+    } else if (arg == "--no-vo") {
+      cli.vo = false;
+    } else if (arg == "--draw-trajectory") {
+      cli.draw_trajectory = true;
+      cli.vo = true;
     } else if (arg == "--draw-keypoints") {
       cli.draw_keypoints = true;
       cli.features = true;
@@ -158,6 +191,9 @@ CommandLine parse_command_line(const std::vector<std::string>& args) {
     } else if (arg == "--config") {
       cli.config_path = require_value(args, i, arg);
       ++i;
+    } else if (arg == "--trajectory-output") {
+      cli.trajectory_output = require_value(args, i, arg);
+      ++i;
     } else if (arg == "--max-frames") {
       const int value = parse_int(require_value(args, i, arg), arg);
       if (value < 0) {
@@ -168,8 +204,25 @@ CommandLine parse_command_line(const std::vector<std::string>& args) {
     } else if (arg == "--max-features") {
       cli.max_features = parse_int(require_value(args, i, arg), arg);
       ++i;
+    } else if (arg == "--min-matches") {
+      cli.min_matches = parse_int(require_value(args, i, arg), arg);
+      ++i;
     } else if (arg == "--ratio") {
       cli.ratio = parse_double(require_value(args, i, arg), arg);
+      ++i;
+    } else if (arg == "--essential-threshold") {
+      cli.essential_ransac_threshold =
+          parse_double(require_value(args, i, arg), arg);
+      ++i;
+    } else if (arg == "--essential-confidence") {
+      cli.essential_ransac_confidence =
+          parse_double(require_value(args, i, arg), arg);
+      ++i;
+    } else if (arg == "--min-parallax") {
+      cli.min_parallax = parse_double(require_value(args, i, arg), arg);
+      ++i;
+    } else if (arg == "--max-rotation") {
+      cli.max_rotation = parse_double(require_value(args, i, arg), arg);
       ++i;
     } else if (arg == "--scale") {
       const double value = parse_double(require_value(args, i, arg), arg);
@@ -232,20 +285,21 @@ void print_video_info(const rtslam::VideoSource& source) {
             << (meta.fourcc.empty() ? "unknown" : meta.fourcc) << '\n';
 }
 
+/// Prints camera metadata without numerical intrinsics or distortion
+/// (privacy: local calibration YAML values must not be echoed).
 void print_camera_info(const rtslam::CameraConfig& camera) {
   std::cout << "Camera\n"
             << "  name              : "
             << (camera.name.empty() ? "unnamed" : camera.name) << '\n';
   if (camera.is_calibrated()) {
-    std::cout << std::fixed << std::setprecision(3)
-              << "  intrinsics        : fx=" << camera.fx
-              << " fy=" << camera.fy << " cx=" << camera.cx
-              << " cy=" << camera.cy << '\n'
-              << "  distortion coeffs : " << camera.distortion.size() << '\n'
+    std::cout << "  intrinsics        : calibrated (values not printed)\n"
+              << "  distortion coeffs : " << camera.distortion.size()
+              << " (values not printed)\n"
               << "  calib resolution  : " << camera.width << " x "
               << camera.height << '\n';
     if (camera.rms_error > 0.0) {
-      std::cout << "  calib RMS         : " << camera.rms_error << " px\n";
+      std::cout << std::fixed << std::setprecision(3)
+                << "  calib RMS         : " << camera.rms_error << " px\n";
     }
   } else {
     std::cout << "  intrinsics        : not calibrated\n";
@@ -307,8 +361,9 @@ int main(int argc, char** argv) {
 
     // Command line arguments win over the configuration file.
     const bool display = cli.display.value_or(config.video.display);
-    const bool undistort = cli.undistort.value_or(config.video.undistort);
+    bool undistort = cli.undistort.value_or(config.video.undistort);
     bool features = cli.features.value_or(config.features.enabled);
+    bool vo = cli.vo.value_or(config.vo.enabled);
     const double scale = cli.scale.value_or(config.video.display_scale);
     const int max_frames = cli.max_frames.value_or(config.video.max_frames);
 
@@ -319,6 +374,10 @@ int main(int argc, char** argv) {
     if (cli.draw_matches) {
       config.features.draw_matches = true;
       features = true;
+    }
+    if (cli.draw_trajectory) {
+      config.vo.draw_trajectory = true;
+      vo = true;
     }
     if (cli.max_features) {
       config.features.max_features = *cli.max_features;
@@ -332,13 +391,60 @@ int main(int argc, char** argv) {
     if (cli.ransac) {
       config.features.ransac = *cli.ransac;
     }
+    if (cli.min_matches) {
+      config.vo.min_matches = *cli.min_matches;
+    }
+    if (cli.essential_ransac_threshold) {
+      config.vo.essential_ransac_threshold = *cli.essential_ransac_threshold;
+    }
+    if (cli.essential_ransac_confidence) {
+      config.vo.essential_ransac_confidence = *cli.essential_ransac_confidence;
+    }
+    if (cli.min_parallax) {
+      config.vo.min_parallax_deg = *cli.min_parallax;
+    }
+    if (cli.max_rotation) {
+      config.vo.max_rotation_deg = *cli.max_rotation;
+    }
+    if (cli.trajectory_output) {
+      config.vo.trajectory_output = *cli.trajectory_output;
+    }
+
+    // --vo implies features. Explicit --no-features with --vo is an error.
+    if (vo) {
+      if (cli.features && !*cli.features) {
+        throw rtslam::VisualOdometryError(
+            "--vo requires feature matching; remove --no-features.");
+      }
+      features = true;
+    }
+
     config.features.enabled = features;
+    config.vo.enabled = vo;
     config.features.validate();
+    config.vo.validate();
 
     if (undistort && !cli.config_path) {
       throw rtslam::CalibrationError(
           "--undistort requires --config pointing at a calibrated camera "
           "YAML.");
+    }
+
+    if (vo) {
+      if (!cli.config_path) {
+        throw rtslam::VisualOdometryError(
+            "--vo requires --config pointing at a calibrated camera YAML.");
+      }
+      if (!config.camera.is_calibrated()) {
+        throw rtslam::VisualOdometryError(
+            "--vo requires a calibrated camera section in the config file.");
+      }
+      if (!undistort) {
+        throw rtslam::VisualOdometryError(
+            "--vo requires --undistort so that frames are remapped with the "
+            "calibration before pose estimation.");
+      }
+      config.camera.validate_calibrated();
     }
 
     rtslam::VideoSource source(cli.video_path);
@@ -351,7 +457,7 @@ int main(int argc, char** argv) {
     const double container_fps = source.metadata().fps;
     rtslam::VideoPipeline pipeline(std::move(source));
 
-    // Order: undistort → features → display.
+    // Order: undistort → features → vo → display.
     if (undistort) {
       pipeline.add_stage(
           std::make_shared<rtslam::UndistortStage>(config.camera));
@@ -370,6 +476,15 @@ int main(int argc, char** argv) {
       std::cout << "Feature matching stage enabled"
                 << (config.features.ransac ? " (with F-RANSAC)" : "")
                 << ".\n";
+    }
+
+    std::shared_ptr<rtslam::VisualOdometryStage> vo_stage;
+    if (vo) {
+      vo_stage = std::make_shared<rtslam::VisualOdometryStage>(config.vo,
+                                                               config.camera);
+      pipeline.add_stage(vo_stage);
+      std::cout << "Visual odometry stage enabled "
+                   "(unit-step / direction-only diagnostic trajectory).\n";
     }
 
     std::shared_ptr<rtslam::DisplayStage> display_stage;
@@ -406,6 +521,12 @@ int main(int argc, char** argv) {
     return EXIT_FAILURE;
   } catch (const rtslam::FeatureConfigError& e) {
     std::cerr << "Feature configuration error: " << e.what() << '\n';
+    return EXIT_FAILURE;
+  } catch (const rtslam::VisualOdometryConfigError& e) {
+    std::cerr << "VO configuration error: " << e.what() << '\n';
+    return EXIT_FAILURE;
+  } catch (const rtslam::VisualOdometryError& e) {
+    std::cerr << "Visual odometry error: " << e.what() << '\n';
     return EXIT_FAILURE;
   } catch (const rtslam::CalibrationError& e) {
     std::cerr << "Calibration error: " << e.what() << '\n';

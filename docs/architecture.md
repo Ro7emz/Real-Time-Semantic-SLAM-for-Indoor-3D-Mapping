@@ -8,31 +8,36 @@ logic lives in the library.
 
 | Type | Header | Responsibility |
 | --- | --- | --- |
-| `Frame` | `rtslam/frame.hpp` | Image, index, timestamp, `was_undistorted`, `has_valid_calibration`. |
+| `Frame` | `rtslam/frame.hpp` | Image, index, timestamp, undistort/calib flags, Stage 3 correspondences. |
+| `FrameCorrespondences` | `rtslam/frame_correspondences.hpp` | Tagged prev/curr 2D matches published each frame for VO. |
 | `VideoMetadata` | `rtslam/video_source.hpp` | Static stream properties: size, fps, frame count, codec. |
 | `VideoSource` | `rtslam/video_source.hpp` | File or webcam capture; validates input; hands out frames. |
 | `FrameProcessor` | `rtslam/frame_processor.hpp` | Interface for one per-frame stage (`process(Frame&)`). |
 | `DisplayStage` | `rtslam/display_stage.hpp` | Shows frames, aborts the run on Esc or `q`. |
 | `UndistortStage` | `rtslam/undistort_stage.hpp` | Remaps frames; stamps undistort / calibration metadata. |
 | `OrbExtractor` / `FeatureMatcher` | `rtslam/orb_features.hpp` | ORB detect/describe; Hamming KNN + ratio + mutual + F-RANSAC. |
-| `FeatureMatchStage` | `rtslam/feature_match_stage.hpp` | Consecutive-frame matching stage with stats and overlays. |
+| `FeatureMatchStage` | `rtslam/feature_match_stage.hpp` | Consecutive-frame matching; publishes `FrameCorrespondences`. |
+| `CameraPose` / `RelativePose` | `rtslam/pose.hpp` | Camera-to-world pose; OpenCV `T_curr_prev` relative motion. |
+| `RelativePoseEstimator` | `rtslam/visual_odometry.hpp` | `findEssentialMat` + `recoverPose` with motion checks. |
+| `VisualOdometryStage` | `rtslam/visual_odometry_stage.hpp` | Tracking state, unit-step accumulation, CSV export, overlay. |
 | `VideoPipeline` | `rtslam/video_pipeline.hpp` | Drives source and stages, collects `PipelineStats`. |
-| `PipelineConfig` | `rtslam/pipeline_config.hpp` | Camera, video, and features settings; load/save YAML. |
+| `PipelineConfig` | `rtslam/pipeline_config.hpp` | Camera, video, features, and VO settings; load/save YAML. |
 | `ChessboardSpec` / `CalibrationCollector` / `CameraCalibrator` | `rtslam/camera_calibration.hpp` | Board geometry, diverse view collection, `calibrateCamera`. |
 
 ## Data flow
 
 ```
-VideoSource ──Frame──> [UndistortStage?] ──> [FeatureMatchStage?] ──> [DisplayStage?]
-                              │                        │
-                              │                        └── prev keypoints/descriptors
-                              └── was_undistorted / has_valid_calibration
+VideoSource ──Frame──> [UndistortStage?] ──> [FeatureMatchStage?] ──> [VisualOdometryStage?] ──> [DisplayStage?]
+                              │                        │                         │
+                              │                        └── FrameCorrespondences  │
+                              └── was_undistorted / has_valid_calibration        │
+                                                                                 └── unit-step diagnostic path
 ```
 
 `VideoPipeline::run` calls `on_start` once per stage, then for every frame
 invokes each stage in insertion order. A stage returning `false` from `process`
 stops the run. `on_finish` always runs. Stages may rewrite `frame.image` in
-place (undistort remap, feature overlays).
+place (undistort remap, feature / VO overlays).
 
 ## Camera calibration flow
 
@@ -55,7 +60,8 @@ PipelineConfig::save → local gitignored camera YAML
 `UndistortStage` loads that YAML through `PipelineConfig::load`, validates
 intrinsics, checks stream resolution, builds remap tables once in `on_start`,
 and remaps every frame. It is inserted only when `--undistort` /
-`video.undistort` is on.
+`video.undistort` is on. Runtime logs never print numerical intrinsics or
+distortion coefficients from a loaded calibration file.
 
 ## Feature matching flow (Stage 3)
 
@@ -70,20 +76,66 @@ FeatureMatcher (prev ↔ curr)
    Hamming KNN (k=2) → Lowe ratio → mutual / unique → optional F-RANSAC
         │
         ▼
-stats + optional overlay → DisplayStage
+FrameCorrespondences (cleared/replaced every frame) → optional overlay
 ```
 
 Fundamental-matrix RANSAC removes geometric outliers. It is **not** essential-
-matrix pose recovery and does not produce a trajectory. Stage 3 runs without
-calibration; metric visual odometry in Stage 4 will require a valid camera
-model for the same capture settings.
+matrix pose recovery. Correspondences are tagged with exact prev/curr indices
+and timestamps so Stage 4 can reject missing, stale, or mismatched data.
+
+## Visual odometry flow (Stage 4)
+
+```
+FrameCorrespondences + calibrated K + was_undistorted
+        │
+        ▼
+RelativePoseEstimator
+   findEssentialMat (RANSAC) → recoverPose → motion checks
+   (min inliers, ratio, cheirality, parallax, rotation, planar H vs E, …)
+        │
+        ▼
+VisualOdometryStage
+   Initializing → Tracking → Lost (+ soft reinit)
+   T_world_curr = T_world_prev * inverse(T_curr_prev)
+   translation normalised to unit length each accepted step
+        │
+        ▼
+CSV under outputs/trajectories/ + optional X–Z overlay
+```
+
+### Pose convention
+
+OpenCV `recoverPose(points_prev, points_curr)` returns `R`, `t` such that
+`X_curr = R * X_prev + t`, i.e. `T_curr_prev = [R|t]`. Stored poses are
+**camera-to-world** (`X_world = R_world_camera * X_camera + t_world_camera`).
+Accumulation therefore uses:
+
+`T_world_curr = T_world_prev * inverse(T_curr_prev)`
+
+### Monocular scale
+
+`recoverPose` recovers **translation direction**, not a reliable frame-to-frame
+magnitude. Without triangulation or another scale source, Stage 4 accumulates a
+**unit-step / direction-only diagnostic trajectory**. Positions are not metres
+and are not a geometrically scale-consistent path. Consistent monocular scale
+belongs to a later stage with multi-frame geometry.
+
+### Degeneracies
+
+Pure rotation, near-zero parallax, stationary/duplicated frames, failed
+essential-matrix or cheirality checks, and homography-dominated planar scenes
+are rejected. Translation is never fabricated when geometry is unreliable.
+
+VO requires `--config` (calibrated) and `--undistort`, and implies feature
+matching. It is disabled by default.
 
 ## Error handling
 
 Construction validates and throws: `VideoSourceError`, `ConfigError`,
-`CalibrationError`, `FeatureConfigError`. Steady-state `VideoSource::read`
-returns `false` at end of stream. Applications catch by type and map failures
-to a message and a non-zero exit code.
+`CalibrationError`, `FeatureConfigError`, `VisualOdometryConfigError`,
+`VisualOdometryError`. Steady-state `VideoSource::read` returns `false` at end
+of stream. Applications catch by type and map failures to a message and a
+non-zero exit code.
 
 ## Adding a stage
 
@@ -91,13 +143,13 @@ to a message and a non-zero exit code.
 2. Add the source file to `rtslam_core` in `cpp/CMakeLists.txt`.
 3. Construct it in an application and call `pipeline.add_stage(...)`.
 
-Next planned stage: visual odometry (Stage 4), which will consume Stage 3
-correspondences and calibrated intrinsics.
+Next planned stage: sparse 3D mapping (Stage 5), which will triangulate
+landmarks and enable scale-consistent multi-frame geometry.
 
 ## Configuration
 
 Settings resolve in one direction: built-in defaults, then the file given with
 `--config`, then command line flags. `config/default.yaml` stays uncalibrated
-and keeps `features.enabled: 0` on purpose. Real intrinsics come from
-`camera_calibration` output (gitignored). Feature matching is opt-in via
-`--features` or `features.enabled`.
+and keeps `features.enabled: 0` and `vo.enabled: 0` on purpose. Real intrinsics
+come from `camera_calibration` output (gitignored). Feature matching and VO are
+opt-in via `--features` / `--vo`.

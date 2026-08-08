@@ -40,21 +40,31 @@ for other devices or capture settings; keep device YAML files gitignored.
 - Disabled by default so Stage 1 behaviour is unchanged.
 
 Deliverables: `OrbExtractor`, `FeatureMatcher`, `FeatureMatchStage`, Stage 3
-tests. Calibration is optional here; Stage 4 metric VO will require it.
+tests. Calibration is optional here; Stage 4 calibrated VO requires it.
 
-## Stage 4 — Visual Odometry
+## Stage 4 — Calibrated monocular visual odometry (implemented)
 
-- Essential matrix estimation with RANSAC, pose recovery, and triangulation of
-  matched points.
-- Scale-consistent frame-to-frame tracking with keyframe selection.
-- Trajectory written to `outputs/trajectories/` in a format that can be plotted
-  and compared from Python.
+- Reuses Stage 3 `FrameCorrespondences` (no second detect/match).
+- Essential-matrix RANSAC + `recoverPose` with calibrated intrinsics.
+- Motion validation: min matches/inliers/ratio, cheirality, median parallax,
+  rotation limits, stationary rejection, optional H-vs-E planar check.
+- Tracking states: Initializing → Tracking → Lost (+ soft reinitialization).
+- Lightweight keyframes (rotation / unit-step translation / frame gap / inlier
+  drop) — no map, no bundle adjustment.
+- Trajectory CSV under `outputs/trajectories/` with unit-step / direction-only
+  diagnostic positions (NOT metres, NOT scale-consistent).
+- Optional top-down X–Z overlay. Disabled by default; requires `--config` and
+  `--undistort`.
+
+Deliverables: `RelativePoseEstimator`, `VisualOdometryStage`, Stage 4 tests.
+This is visual odometry, not full SLAM (no landmarks, loops, or global BA).
 
 ## Stage 5 — Sparse 3D mapping
 
 - Map points with observations from multiple keyframes.
 - Local bundle adjustment over a sliding window of keyframes.
 - Point cloud export to `outputs/maps/` for external viewers.
+- Multi-frame triangulation as the path to consistent monocular scale.
 
 ## Stage 6 — SLAM and loop closure
 

@@ -42,6 +42,8 @@ add_library(rtslam_core STATIC
     src/undistort_stage.cpp
     src/orb_features.cpp
     src/feature_match_stage.cpp
+    src/visual_odometry.cpp
+    src/visual_odometry_stage.cpp
 )
 
 target_include_directories(rtslam_core
@@ -81,4 +83,9 @@ if(RTSLAM_BUILD_TESTS)
     target_link_libraries(stage3_tests PRIVATE rtslam_core)
     target_compile_options(stage3_tests PRIVATE ${RTSLAM_WARNING_FLAGS})
     add_test(NAME stage3_tests COMMAND stage3_tests)
+
+    add_executable(stage4_tests tests/stage4_tests.cpp)
+    target_link_libraries(stage4_tests PRIVATE rtslam_core)
+    target_compile_options(stage4_tests PRIVATE ${RTSLAM_WARNING_FLAGS})
+    add_test(NAME stage4_tests COMMAND stage4_tests)
 endif()

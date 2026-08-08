@@ -13,6 +13,57 @@ double elapsed_ms(Clock::time_point a, Clock::time_point b) {
   return std::chrono::duration<double, std::milli>(b - a).count();
 }
 
+void publish_correspondences(Frame& frame, const FrameFeatures& prev,
+                             const FrameFeatures& curr,
+                             const FeatureMatches& matched,
+                             std::int64_t prev_index, double prev_timestamp_ms) {
+  FrameCorrespondences& corr = frame.correspondences;
+  corr.clear();
+  corr.curr_index = frame.index;
+  corr.curr_timestamp_ms = frame.timestamp_ms;
+  corr.prev_index = prev_index;
+  corr.prev_timestamp_ms = prev_timestamp_ms;
+  corr.was_undistorted = frame.was_undistorted;
+  corr.has_valid_calibration = frame.has_valid_calibration;
+  corr.mutual_match_count = matched.stats.mutual_matches;
+  corr.f_inlier_count = matched.stats.ransac_inliers;
+  corr.f_ransac_applied = matched.stats.ransac_ran;
+  corr.note = matched.stats.note;
+
+  if (matched.matches.empty()) {
+    return;
+  }
+
+  corr.points_prev.reserve(matched.matches.size());
+  corr.points_curr.reserve(matched.matches.size());
+  corr.match_distances.reserve(matched.matches.size());
+  if (matched.stats.ransac_ran &&
+      matched.inlier_mask.size() == matched.matches.size()) {
+    corr.f_inlier_mask.reserve(matched.matches.size());
+  }
+
+  for (std::size_t i = 0; i < matched.matches.size(); ++i) {
+    const cv::DMatch& m = matched.matches[i];
+    if (m.trainIdx < 0 ||
+        m.trainIdx >= static_cast<int>(prev.keypoints.size()) ||
+        m.queryIdx < 0 ||
+        m.queryIdx >= static_cast<int>(curr.keypoints.size())) {
+      continue;
+    }
+    corr.points_prev.push_back(prev.keypoints[static_cast<std::size_t>(m.trainIdx)].pt);
+    corr.points_curr.push_back(curr.keypoints[static_cast<std::size_t>(m.queryIdx)].pt);
+    corr.match_distances.push_back(m.distance);
+    if (matched.stats.ransac_ran &&
+        matched.inlier_mask.size() == matched.matches.size()) {
+      corr.f_inlier_mask.push_back(matched.inlier_mask[i]);
+    }
+  }
+
+  corr.valid = !corr.points_prev.empty() &&
+               corr.points_prev.size() == corr.points_curr.size() &&
+               corr.prev_index >= 0 && corr.curr_index >= 0;
+}
+
 }  // namespace
 
 FeatureMatchStage::FeatureMatchStage(FeatureConfig config,
@@ -29,12 +80,17 @@ FeatureMatchStage::FeatureMatchStage(FeatureConfig config,
 
 void FeatureMatchStage::on_start(const VideoMetadata& /*metadata*/) {
   prev_ = {};
+  prev_index_ = -1;
+  prev_timestamp_ms_ = 0.0;
   has_prev_ = false;
   last_stats_ = {};
   totals_ = {};
 }
 
 bool FeatureMatchStage::process(Frame& frame) {
+  // Always replace previous correspondence payload for this frame.
+  frame.correspondences.clear();
+
   if (camera_ && camera_->is_calibrated()) {
     frame.has_valid_calibration = true;
   }
@@ -44,6 +100,7 @@ bool FeatureMatchStage::process(Frame& frame) {
     last_stats_.note = "blank frame";
     has_prev_ = false;
     prev_ = {};
+    prev_index_ = -1;
     ++totals_.frames;
     print_stats(last_stats_, frame.index, false);
     return true;
@@ -56,9 +113,16 @@ bool FeatureMatchStage::process(Frame& frame) {
   FeatureMatches matched;
   if (has_prev_) {
     matched = matcher_.match(prev_, curr);
+    publish_correspondences(frame, prev_, curr, matched, prev_index_,
+                            prev_timestamp_ms_);
   } else {
     matched.stats.curr_keypoints = curr.size();
     matched.stats.note = "first frame / no previous features";
+    frame.correspondences.curr_index = frame.index;
+    frame.correspondences.curr_timestamp_ms = frame.timestamp_ms;
+    frame.correspondences.was_undistorted = frame.was_undistorted;
+    frame.correspondences.has_valid_calibration = frame.has_valid_calibration;
+    frame.correspondences.note = matched.stats.note;
   }
   matched.stats.detect_ms = detect_ms;
 
@@ -84,6 +148,8 @@ bool FeatureMatchStage::process(Frame& frame) {
   print_stats(last_stats_, frame.index, false);
 
   prev_ = std::move(curr);
+  prev_index_ = frame.index;
+  prev_timestamp_ms_ = frame.timestamp_ms;
   has_prev_ = !prev_.empty();
   return true;
 }

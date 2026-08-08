@@ -128,6 +128,93 @@ void FeatureConfig::validate() const {
   }
 }
 
+void VisualOdometryConfig::validate() const {
+  if (min_matches < 5) {
+    throw VisualOdometryConfigError(
+        "vo.min_matches must be at least 5 (essential matrix needs a "
+        "minimum set).");
+  }
+  if (!(essential_ransac_threshold > 0.0) ||
+      !std::isfinite(essential_ransac_threshold)) {
+    throw VisualOdometryConfigError(
+        "vo.essential_ransac_threshold must be a finite value greater than 0.");
+  }
+  if (!(essential_ransac_confidence > 0.0) ||
+      !(essential_ransac_confidence < 1.0) ||
+      !std::isfinite(essential_ransac_confidence)) {
+    throw VisualOdometryConfigError(
+        "vo.essential_ransac_confidence must be in the open interval (0, 1).");
+  }
+  if (min_essential_inliers < 5) {
+    throw VisualOdometryConfigError(
+        "vo.min_essential_inliers must be at least 5.");
+  }
+  if (!(min_inlier_ratio > 0.0) || !(min_inlier_ratio <= 1.0) ||
+      !std::isfinite(min_inlier_ratio)) {
+    throw VisualOdometryConfigError(
+        "vo.min_inlier_ratio must be in (0, 1].");
+  }
+  if (min_cheirality_inliers < 1) {
+    throw VisualOdometryConfigError(
+        "vo.min_cheirality_inliers must be at least 1.");
+  }
+  if (!(min_parallax_deg >= 0.0) || !std::isfinite(min_parallax_deg)) {
+    throw VisualOdometryConfigError(
+        "vo.min_parallax_deg must be a finite non-negative number.");
+  }
+  if (!(max_rotation_deg > 0.0) || !std::isfinite(max_rotation_deg)) {
+    throw VisualOdometryConfigError(
+        "vo.max_rotation_deg must be a finite value greater than 0.");
+  }
+  if (!(max_stationary_median_flow_px >= 0.0) ||
+      !std::isfinite(max_stationary_median_flow_px)) {
+    throw VisualOdometryConfigError(
+        "vo.max_stationary_median_flow_px must be a finite non-negative "
+        "number.");
+  }
+  if (!(planar_h_over_e_ratio > 0.0) || !std::isfinite(planar_h_over_e_ratio)) {
+    throw VisualOdometryConfigError(
+        "vo.planar_h_over_e_ratio must be a finite value greater than 0.");
+  }
+  if (planar_min_h_inliers < 4) {
+    throw VisualOdometryConfigError(
+        "vo.planar_min_h_inliers must be at least 4.");
+  }
+  if (!(keyframe_min_rotation_deg >= 0.0) ||
+      !std::isfinite(keyframe_min_rotation_deg)) {
+    throw VisualOdometryConfigError(
+        "vo.keyframe_min_rotation_deg must be a finite non-negative number.");
+  }
+  if (!(keyframe_min_translation >= 0.0) ||
+      !std::isfinite(keyframe_min_translation)) {
+    throw VisualOdometryConfigError(
+        "vo.keyframe_min_translation must be a finite non-negative number.");
+  }
+  if (keyframe_max_frames < 1) {
+    throw VisualOdometryConfigError(
+        "vo.keyframe_max_frames must be at least 1.");
+  }
+  if (!(keyframe_inlier_drop_ratio > 0.0) ||
+      !(keyframe_inlier_drop_ratio <= 1.0) ||
+      !std::isfinite(keyframe_inlier_drop_ratio)) {
+    throw VisualOdometryConfigError(
+        "vo.keyframe_inlier_drop_ratio must be in (0, 1].");
+  }
+  if (lost_after_rejects < 1) {
+    throw VisualOdometryConfigError(
+        "vo.lost_after_rejects must be at least 1.");
+  }
+  if (reinit_accepted_needed < 1) {
+    throw VisualOdometryConfigError(
+        "vo.reinit_accepted_needed must be at least 1.");
+  }
+  if (stats_interval < 0) {
+    throw VisualOdometryConfigError(
+        "vo.stats_interval must not be negative (use 0 to silence per-frame "
+        "logs).");
+  }
+}
+
 void CameraConfig::validate_calibrated() const {
   if (!is_calibrated()) {
     throw CalibrationError(
@@ -259,6 +346,55 @@ PipelineConfig PipelineConfig::load(const std::filesystem::path& path) {
         read_int(features, "stats_interval", config.features.stats_interval);
   }
 
+  if (const cv::FileNode vo = fs["vo"]; !vo.empty()) {
+    config.vo.enabled = read_bool(vo, "enabled", config.vo.enabled);
+    config.vo.min_matches =
+        read_int(vo, "min_matches", config.vo.min_matches);
+    config.vo.essential_ransac_threshold = read_double(
+        vo, "essential_ransac_threshold", config.vo.essential_ransac_threshold);
+    config.vo.essential_ransac_confidence =
+        read_double(vo, "essential_ransac_confidence",
+                    config.vo.essential_ransac_confidence);
+    config.vo.min_essential_inliers =
+        read_int(vo, "min_essential_inliers", config.vo.min_essential_inliers);
+    config.vo.min_inlier_ratio =
+        read_double(vo, "min_inlier_ratio", config.vo.min_inlier_ratio);
+    config.vo.min_cheirality_inliers = read_int(
+        vo, "min_cheirality_inliers", config.vo.min_cheirality_inliers);
+    config.vo.min_parallax_deg =
+        read_double(vo, "min_parallax_deg", config.vo.min_parallax_deg);
+    config.vo.max_rotation_deg =
+        read_double(vo, "max_rotation_deg", config.vo.max_rotation_deg);
+    config.vo.max_stationary_median_flow_px =
+        read_double(vo, "max_stationary_median_flow_px",
+                    config.vo.max_stationary_median_flow_px);
+    config.vo.check_planar_degeneracy = read_bool(
+        vo, "check_planar_degeneracy", config.vo.check_planar_degeneracy);
+    config.vo.planar_h_over_e_ratio = read_double(
+        vo, "planar_h_over_e_ratio", config.vo.planar_h_over_e_ratio);
+    config.vo.planar_min_h_inliers =
+        read_int(vo, "planar_min_h_inliers", config.vo.planar_min_h_inliers);
+    config.vo.keyframe_min_rotation_deg = read_double(
+        vo, "keyframe_min_rotation_deg", config.vo.keyframe_min_rotation_deg);
+    config.vo.keyframe_min_translation = read_double(
+        vo, "keyframe_min_translation", config.vo.keyframe_min_translation);
+    config.vo.keyframe_max_frames =
+        read_int(vo, "keyframe_max_frames", config.vo.keyframe_max_frames);
+    config.vo.keyframe_inlier_drop_ratio =
+        read_double(vo, "keyframe_inlier_drop_ratio",
+                    config.vo.keyframe_inlier_drop_ratio);
+    config.vo.lost_after_rejects =
+        read_int(vo, "lost_after_rejects", config.vo.lost_after_rejects);
+    config.vo.reinit_accepted_needed = read_int(
+        vo, "reinit_accepted_needed", config.vo.reinit_accepted_needed);
+    config.vo.draw_trajectory =
+        read_bool(vo, "draw_trajectory", config.vo.draw_trajectory);
+    config.vo.trajectory_output =
+        read_string(vo, "trajectory_output", config.vo.trajectory_output);
+    config.vo.stats_interval =
+        read_int(vo, "stats_interval", config.vo.stats_interval);
+  }
+
   if (!(config.video.display_scale > 0.0)) {
     throw ConfigError("video.display_scale must be greater than 0 in '" +
                       path.string() + "'.");
@@ -273,6 +409,13 @@ PipelineConfig PipelineConfig::load(const std::filesystem::path& path) {
   } catch (const FeatureConfigError& e) {
     throw ConfigError(std::string("Invalid features section in '") +
                       path.string() + "': " + e.what());
+  }
+
+  try {
+    config.vo.validate();
+  } catch (const VisualOdometryConfigError& e) {
+    throw ConfigError(std::string("Invalid vo section in '") + path.string() +
+                      "': " + e.what());
   }
 
   // Partially filled intrinsics are a configuration error; fully empty
@@ -363,6 +506,29 @@ void PipelineConfig::save(const std::filesystem::path& path) const {
      << (features.draw_keypoints ? 1 : 0) << "draw_matches"
      << (features.draw_matches ? 1 : 0) << "stats_interval"
      << features.stats_interval << "}";
+
+  fs << "vo"
+     << "{"
+     << "enabled" << (vo.enabled ? 1 : 0) << "min_matches" << vo.min_matches
+     << "essential_ransac_threshold" << vo.essential_ransac_threshold
+     << "essential_ransac_confidence" << vo.essential_ransac_confidence
+     << "min_essential_inliers" << vo.min_essential_inliers
+     << "min_inlier_ratio" << vo.min_inlier_ratio << "min_cheirality_inliers"
+     << vo.min_cheirality_inliers << "min_parallax_deg" << vo.min_parallax_deg
+     << "max_rotation_deg" << vo.max_rotation_deg
+     << "max_stationary_median_flow_px" << vo.max_stationary_median_flow_px
+     << "check_planar_degeneracy" << (vo.check_planar_degeneracy ? 1 : 0)
+     << "planar_h_over_e_ratio" << vo.planar_h_over_e_ratio
+     << "planar_min_h_inliers" << vo.planar_min_h_inliers
+     << "keyframe_min_rotation_deg" << vo.keyframe_min_rotation_deg
+     << "keyframe_min_translation" << vo.keyframe_min_translation
+     << "keyframe_max_frames" << vo.keyframe_max_frames
+     << "keyframe_inlier_drop_ratio" << vo.keyframe_inlier_drop_ratio
+     << "lost_after_rejects" << vo.lost_after_rejects
+     << "reinit_accepted_needed" << vo.reinit_accepted_needed
+     << "draw_trajectory" << (vo.draw_trajectory ? 1 : 0)
+     << "trajectory_output" << vo.trajectory_output << "stats_interval"
+     << vo.stats_interval << "}";
 }
 
 }  // namespace rtslam

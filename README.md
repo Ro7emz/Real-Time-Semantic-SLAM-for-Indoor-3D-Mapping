@@ -8,9 +8,10 @@ objects, and places those objects into the map.
 C++ handles the classical computer vision and SLAM core, where per-frame latency
 matters. Python handles deep learning, experimentation and evaluation.
 
-**Status: stage 3 of 9.** Video pipeline, camera calibration / undistortion, and
-ORB feature detection with inter-frame matching are implemented. Visual
-odometry, SLAM and object detection are not implemented yet — see
+**Status: stage 4 of 9.** Video pipeline, camera calibration / undistortion,
+ORB feature matching, and calibrated monocular visual odometry (unit-step /
+direction-only diagnostic trajectory) are implemented. Sparse mapping, loop
+closure and object detection are not implemented yet — see
 [docs/ROADMAP.md](docs/ROADMAP.md).
 
 Stage 2 was verified with synthetic tests and with one real phone-camera
@@ -150,6 +151,11 @@ Options:
 | `--config <path>` | Load settings from an OpenCV FileStorage YAML file. |
 | `--max-frames <n>` | Stop after `n` frames; `0` processes the whole video. |
 | `--scale <factor>` | Scale factor for the display window. |
+| `--undistort` | Undistort with calibration from `--config` (off by default). |
+| `--features` | Enable ORB detection and inter-frame matching (off by default). |
+| `--vo` | Enable calibrated monocular VO (implies `--features`; requires `--config` and `--undistort`). |
+| `--trajectory-output <path>` | CSV path for the diagnostic trajectory (VO only). |
+| `--draw-trajectory` | Overlay top-down unit-step X–Z path (implies `--vo`). |
 | `-h`, `--help` | Show usage. |
 
 Example with display and a configuration file:
@@ -326,19 +332,84 @@ ctest --test-dir build --output-on-failure
 Stage 3 tests use only synthetic images and an explicit synthetic camera model.
 They never read `config/camera_calib.yaml`.
 
+## Visual odometry (stage 4)
+
+Stage 4 estimates relative camera rotation and **translation direction** from
+calibrated Stage 3 correspondences, then accumulates a **unit-step /
+direction-only diagnostic trajectory**. It is **not** full SLAM: there are no
+persistent landmarks, no triangulation-based scale, no loop closure, and no
+bundle adjustment.
+
+### Concepts
+
+- The **essential matrix** `E` relates normalised image points between two
+  calibrated views: `x2^T E x1 = 0`, with `E = [t]_x R`.
+- `cv::findEssentialMat` estimates `E` with RANSAC; `cv::recoverPose` decomposes
+  it and picks the `(R, t)` hypothesis that maximises points with positive depth
+  (**cheirality**). OpenCV returns `X_curr = R * X_prev + t`
+  (`T_curr_prev`). Camera-to-world accumulation uses
+  `T_world_curr = T_world_prev * inverse(T_curr_prev)`.
+- `t` is a **direction**, not a metric step. Without multi-frame triangulation,
+  Stage 4 normalises each accepted translation to length 1 before accumulation.
+  Exported `x,y,z` are therefore arbitrary diagnostic units — **not metres** and
+  **not** a geometrically scale-consistent path.
+- **Parallax** (median viewing-ray angle after undoing relative rotation) must
+  be large enough; near **pure rotation** or **stationary** frames are rejected.
+- **Planar / homography-dominated** scenes (for example a chessboard filling the
+  view) are rejected via an H-vs-E inlier comparison so they are not treated as
+  reliable general translation.
+- Tracking states: `Initializing` → `Tracking` → `Lost` (soft reinitialization
+  after enough accepted poses). Lightweight **keyframes** mark significant
+  motion for later stages; they do not build a map yet.
+
+### Requirements
+
+`--vo` requires `--config` with a calibrated camera and `--undistort`. It
+implies `--features`. Without those, the program exits with a clear error.
+VO is **off by default**, so Stages 1–3 commands stay unchanged. No trajectory
+file is written unless VO is enabled.
+
+### Run
+
+```powershell
+.\build\bin\video_pipeline.exe data\raw\synthetic_walk.mp4 `
+    --config config\camera_calib.yaml --undistort `
+    --vo --draw-trajectory --display --max-frames 300 `
+    --trajectory-output outputs\trajectories\vo_diag.csv
+```
+
+The CSV header states that positions are unit-step diagnostic coordinates.
+Trajectory files under `outputs/trajectories/` are gitignored.
+
+A planar chessboard calibration clip is useful only as a **degeneracy /
+robustness** check, not as proof of indoor VO. Real-world VO verification needs
+a separate textured indoor movement video recorded at the calibrated settings.
+
+### Tests
+
+```powershell
+.\scripts\build_cpp.ps1
+ctest --test-dir build --output-on-failure
+# or:
+.\build\bin\stage4_tests.exe
+```
+
+Stage 4 tests use synthetic cameras and projected 3D points only.
+
 ## Configuration
 
 `config/default.yaml` is a documented sample. Its `camera` intrinsics stay at
 zero — do not invent fake values there. Run `camera_calibration` and point
 `--config` at the generated file (for example `config/camera_calib.yaml`, which
 is a local artifact). The `video` section controls display and undistort; the
-`features` section controls ORB matching (off by default). Command line flags
-override file values. Copy machine-specific settings to `config/local.yaml`
-(git-ignored).
+`features` section controls ORB matching; the `vo` section controls visual
+odometry (all off by default). Command line flags override file values. Copy
+machine-specific settings to `config/local.yaml` (git-ignored). Loaded
+calibration numerical intrinsics are not printed to the console.
 
 ## Python environment
 
-Not needed for stage 1. When the deep learning stages start:
+Not needed for stages 1–4. When the deep learning stages start:
 
 ```bash
 python -m venv .venv
@@ -352,7 +423,7 @@ pip install -r python/requirements.txt
 1. **Video pipeline** — reliable decoding, stream properties, timing baseline.
 2. **Camera calibration** — intrinsics, distortion, undistortion stage.
 3. **Feature extraction and matching** — ORB keypoints, robust matching.
-4. **Visual Odometry** — frame-to-frame pose, keyframes, trajectory output.
+4. **Visual Odometry** — calibrated relative pose, unit-step diagnostic path.
 5. **Sparse 3D mapping** — triangulated map points, local bundle adjustment.
 6. **SLAM and loop closure** — place recognition, pose graph optimisation.
 7. **Python object detection and tracking** — indoor objects with stable IDs.
