@@ -243,6 +243,48 @@ void MappingConfig::validate() const {
   }
 }
 
+void LoopClosureConfig::validate() const {
+  if (min_keyframe_separation < 1) {
+    throw LoopClosureConfigError(
+        "loop.min_keyframe_separation must be at least 1.");
+  }
+  if (min_descriptor_matches < 8) {
+    throw LoopClosureConfigError(
+        "loop.min_descriptor_matches must be at least 8.");
+  }
+  if (min_geometric_inliers < 5) {
+    throw LoopClosureConfigError(
+        "loop.min_geometric_inliers must be at least 5.");
+  }
+  if (!(min_inlier_ratio > 0.0) || !(min_inlier_ratio <= 1.0) ||
+      !std::isfinite(min_inlier_ratio)) {
+    throw LoopClosureConfigError(
+        "loop.min_inlier_ratio must be in (0, 1].");
+  }
+  if (max_candidates_to_verify < 1) {
+    throw LoopClosureConfigError(
+        "loop.max_candidates_to_verify must be at least 1.");
+  }
+  if (!(essential_ransac_threshold > 0.0) ||
+      !std::isfinite(essential_ransac_threshold)) {
+    throw LoopClosureConfigError(
+        "loop.essential_ransac_threshold must be a finite value greater than "
+        "0.");
+  }
+  if (!(essential_ransac_confidence > 0.0) ||
+      !(essential_ransac_confidence < 1.0) ||
+      !std::isfinite(essential_ransac_confidence)) {
+    throw LoopClosureConfigError(
+        "loop.essential_ransac_confidence must be in the open interval (0, "
+        "1).");
+  }
+  if (stats_interval < 0) {
+    throw LoopClosureConfigError(
+        "loop.stats_interval must not be negative (use 0 to silence per-frame "
+        "logs).");
+  }
+}
+
 void CameraConfig::validate_calibrated() const {
   if (!is_calibrated()) {
     throw CalibrationError(
@@ -448,6 +490,31 @@ PipelineConfig PipelineConfig::load(const std::filesystem::path& path) {
         read_int(mapping, "stats_interval", config.mapping.stats_interval);
   }
 
+  if (const cv::FileNode loop = fs["loop"]; !loop.empty()) {
+    config.loop.enabled = read_bool(loop, "enabled", config.loop.enabled);
+    config.loop.min_keyframe_separation = read_int(
+        loop, "min_keyframe_separation", config.loop.min_keyframe_separation);
+    config.loop.min_descriptor_matches = read_int(
+        loop, "min_descriptor_matches", config.loop.min_descriptor_matches);
+    config.loop.min_geometric_inliers = read_int(
+        loop, "min_geometric_inliers", config.loop.min_geometric_inliers);
+    config.loop.min_inlier_ratio =
+        read_double(loop, "min_inlier_ratio", config.loop.min_inlier_ratio);
+    config.loop.max_candidates_to_verify =
+        read_int(loop, "max_candidates_to_verify",
+                 config.loop.max_candidates_to_verify);
+    config.loop.essential_ransac_threshold =
+        read_double(loop, "essential_ransac_threshold",
+                    config.loop.essential_ransac_threshold);
+    config.loop.essential_ransac_confidence =
+        read_double(loop, "essential_ransac_confidence",
+                    config.loop.essential_ransac_confidence);
+    config.loop.prefer_essential =
+        read_bool(loop, "prefer_essential", config.loop.prefer_essential);
+    config.loop.stats_interval =
+        read_int(loop, "stats_interval", config.loop.stats_interval);
+  }
+
   if (!(config.video.display_scale > 0.0)) {
     throw ConfigError("video.display_scale must be greater than 0 in '" +
                       path.string() + "'.");
@@ -476,6 +543,13 @@ PipelineConfig PipelineConfig::load(const std::filesystem::path& path) {
   } catch (const MappingConfigError& e) {
     throw ConfigError(std::string("Invalid mapping section in '") +
                       path.string() + "': " + e.what());
+  }
+
+  try {
+    config.loop.validate();
+  } catch (const LoopClosureConfigError& e) {
+    throw ConfigError(std::string("Invalid loop section in '") + path.string() +
+                      "': " + e.what());
   }
 
   // Partially filled intrinsics are a configuration error; fully empty
@@ -601,6 +675,18 @@ void PipelineConfig::save(const std::filesystem::path& path) const {
      << "write_csv" << (mapping.write_csv ? 1 : 0) << "draw_map"
      << (mapping.draw_map ? 1 : 0) << "stats_interval"
      << mapping.stats_interval << "}";
+
+  fs << "loop"
+     << "{"
+     << "enabled" << (loop.enabled ? 1 : 0) << "min_keyframe_separation"
+     << loop.min_keyframe_separation << "min_descriptor_matches"
+     << loop.min_descriptor_matches << "min_geometric_inliers"
+     << loop.min_geometric_inliers << "min_inlier_ratio" << loop.min_inlier_ratio
+     << "max_candidates_to_verify" << loop.max_candidates_to_verify
+     << "essential_ransac_threshold" << loop.essential_ransac_threshold
+     << "essential_ransac_confidence" << loop.essential_ransac_confidence
+     << "prefer_essential" << (loop.prefer_essential ? 1 : 0)
+     << "stats_interval" << loop.stats_interval << "}";
 }
 
 }  // namespace rtslam

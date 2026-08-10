@@ -114,3 +114,19 @@ mapping:
    write_csv: 1
    draw_map: 0
    stats_interval: 30
+
+loop:
+   # Loop-closure detection against a keyframe descriptor database.
+   # Default off. Implies --vo. Detects and verifies loops; does NOT yet
+   # run pose-graph optimisation / trajectory correction.
+   # Overridden by --loop / --no-loop.
+   enabled: 0
+   min_keyframe_separation: 10
+   min_descriptor_matches: 25
+   min_geometric_inliers: 20
+   min_inlier_ratio: 0.3
+   max_candidates_to_verify: 5
+   essential_ransac_threshold: 1.0
+   essential_ransac_confidence: 0.999
+   prefer_essential: 1
+   stats_interval: 30

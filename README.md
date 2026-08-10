@@ -8,10 +8,10 @@ objects, and places those objects into the map.
 C++ handles the classical computer vision and SLAM core, where per-frame latency
 matters. Python handles deep learning, experimentation and evaluation.
 
-**Status: stage 6 of 9.** Video pipeline through sparse mapping with
-multi-frame landmark tracking are implemented. Loop closure, bundle
-adjustment and object detection are not implemented yet — see
-[docs/ROADMAP.md](docs/ROADMAP.md).
+**Status: stage 7 of 9.** Video pipeline through sparse mapping with
+landmark tracking and loop-closure *detection* are implemented. Pose-graph
+correction, bundle adjustment and object detection are not implemented yet —
+see [docs/ROADMAP.md](docs/ROADMAP.md).
 
 Stage 2 was verified with synthetic tests and with one real phone-camera
 setup (chessboard capture, calibration YAML load, resolution-matched
@@ -28,7 +28,7 @@ cpp/                   C++ core and applications
   include/rtslam/      public headers
   src/                 implementation, built into the rtslam_core library
   apps/                command line applications
-python/                deep learning and experimentation (stages 7-8)
+python/                deep learning and experimentation (later stages)
   requirements.txt
   src/
   notebooks/
@@ -55,7 +55,7 @@ contents are never committed.
 | CMake | 3.16 or newer | Ships with Visual Studio on Windows. |
 | C++ compiler | C++17 | MSVC 2019+, GCC 9+ or Clang 10+. |
 | OpenCV | 4.x | Modules: `core`, `imgproc`, `highgui`, `videoio`, `calib3d`, `features2d`. |
-| Python | 3.9 or newer | Only needed from stage 7 on. |
+| Python | 3.9 or newer | Only needed from the object-detection stage on. |
 
 Stage 1 is verified on Windows with Visual Studio Community 2026 (MSVC 19.51,
 Windows SDK 10.0.26100) and OpenCV 4.12.0 built by vcpkg.
@@ -156,6 +156,11 @@ Options:
 | `--map` | Enable sparse 3D mapping (implies `--vo`). |
 | `--map-output <path>` | PLY path for the sparse map (mapping only). |
 | `--draw-map` | Overlay map point count (implies `--map`). |
+| `--loop` | Enable loop-closure detection (implies `--vo`). Detects/verifies only — no pose-graph correction yet. |
+| `--no-loop` | Force loop closure off (default). |
+| `--loop-min-separation <n>` | Min keyframe gap for loop candidates. |
+| `--loop-min-matches <n>` | Min descriptor matches for a candidate. |
+| `--loop-min-inliers <n>` | Min geometric inliers to accept a loop. |
 | `--trajectory-output <path>` | CSV path for the diagnostic trajectory (VO only). |
 | `--draw-trajectory` | Overlay top-down unit-step X–Z path (implies `--vo`). |
 | `-h`, `--help` | Show usage. |
@@ -406,11 +411,9 @@ when a matched feature is already associated with a `MapPoint`, that landmark
 is reused and a new observation is recorded instead of triangulating a
 duplicate.
 
-There is still **no bundle adjustment**, no loop closure, and no pose-graph
-optimisation.
-
 Map coordinates inherit Stage 4's **unit-step / direction-only diagnostic
-scale** — they are **not metres**.
+scale** — they are **not metres**. Bundle adjustment and pose-graph
+correction are still later stages.
 
 ### Concepts
 
@@ -443,6 +446,47 @@ ctest --test-dir build --output-on-failure
 .\build\bin\stage6_tests.exe
 ```
 
+## Loop closure detection (stage 7)
+
+Stage 7 detects when the camera revisits a previously stored keyframe and
+produces a **geometrically verified** `LoopConstraint`. It does **not** yet
+optimise a pose graph or correct the trajectory — that is the next stage.
+
+### Concepts
+
+- On each VO keyframe, Stage 3 ORB features are reused (no second extraction).
+- A lightweight `LoopKeyframe` database stores pose + descriptors.
+- Candidates are older keyframes past a configurable minimum separation
+  (recent neighbours are skipped).
+- Descriptor matching uses Hamming KNN with Lowe ratio and mutual/unique
+  filters (same style as Stage 3).
+- Acceptance requires geometric verification: essential-matrix RANSAC +
+  `recoverPose` when calibrated, otherwise fundamental-matrix RANSAC.
+- Duplicate constraints between the same keyframe pair are suppressed.
+- No Bag-of-Words dependency in this first working version.
+
+### Run
+
+```powershell
+.\build\bin\video_pipeline.exe data\raw\synthetic_walk.mp4 `
+    --config config\camera_calib.yaml --undistort `
+    --vo --loop --display --max-frames 300 `
+    --loop-min-separation 8 --loop-min-matches 20 --loop-min-inliers 15
+```
+
+`--loop` implies `--vo` (and therefore features). Loop detection is **off by
+default**. Console summaries report keyframes stored, candidates, accepted /
+rejected loops. Deterministic recognition is covered by `stage7_tests` with
+synthetic revisit images (independent of `synthetic_walk` limitations).
+
+### Tests
+
+```powershell
+.\scripts\build_cpp.ps1
+ctest --test-dir build --output-on-failure
+.\build\bin\stage7_tests.exe
+```
+
 ## Configuration
 
 `config/default.yaml` is a documented sample. Its `camera` intrinsics stay at
@@ -450,14 +494,15 @@ zero — do not invent fake values there. Run `camera_calibration` and point
 `--config` at the generated file (for example `config/camera_calib.yaml`, which
 is a local artifact). The `video` section controls display and undistort; the
 `features` section controls ORB matching; the `vo` section controls visual
-odometry; the `mapping` section controls sparse triangulation (all off by
-default). Command line flags override file values. Copy machine-specific
-settings to `config/local.yaml` (git-ignored). Loaded calibration numerical
-intrinsics are not printed to the console.
+odometry; the `mapping` section controls sparse triangulation; the `loop`
+section controls loop-closure detection (all off by default). Command line
+flags override file values. Copy machine-specific settings to
+`config/local.yaml` (git-ignored). Loaded calibration numerical intrinsics are
+not printed to the console.
 
 ## Python environment
 
-Not needed for stages 1–6. When the deep learning stages start:
+Not needed for stages 1–7. When the deep learning stages start:
 
 ```bash
 python -m venv .venv
@@ -474,9 +519,9 @@ pip install -r python/requirements.txt
 4. **Visual Odometry** — calibrated relative pose, unit-step diagnostic path.
 5. **Sparse 3D mapping** — triangulated map points, PLY/CSV export.
 6. **Landmark tracking** — multi-frame observations on the same MapPoint.
-7. **Python object detection and tracking** — indoor objects with stable IDs.
-8. **Semantic 3D mapping** — objects fused into the map with class labels.
-9. **Performance optimization** — profiling, parallelism, real-time targets.
+7. **Loop closure detection** — keyframe DB, candidate retrieval, geometric verify.
+8. **Pose-graph / SLAM refinement** — apply loop constraints; later BA / objects.
+9. **Semantic mapping / performance** — object fusion, profiling, real-time targets.
 
 [docs/ROADMAP.md](docs/ROADMAP.md) describes each stage in detail;
 [docs/architecture.md](docs/architecture.md) covers the C++ design and how to add

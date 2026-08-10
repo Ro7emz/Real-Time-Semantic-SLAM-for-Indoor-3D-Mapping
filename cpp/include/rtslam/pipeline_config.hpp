@@ -253,6 +253,51 @@ struct MappingConfig {
   void validate() const;
 };
 
+/// Thrown when loop-closure settings are invalid.
+class LoopClosureConfigError : public std::runtime_error {
+ public:
+  explicit LoopClosureConfigError(const std::string& message)
+      : std::runtime_error(message) {}
+};
+
+/// Thrown by loop-closure stages when runtime preconditions fail.
+class LoopClosureError : public std::runtime_error {
+ public:
+  explicit LoopClosureError(const std::string& message)
+      : std::runtime_error(message) {}
+};
+
+/// Loop-closure detection settings. Disabled by default. Requires VO (and
+/// therefore features). Detects and verifies loops; does not optimise a
+/// pose graph yet.
+struct LoopClosureConfig {
+  bool enabled = false;
+
+  /// Ignore database keyframes closer than this many keyframe slots.
+  int min_keyframe_separation = 10;
+
+  /// Minimum descriptor matches (after ratio/mutual) before geometry.
+  int min_descriptor_matches = 25;
+
+  /// Minimum geometric RANSAC inliers to accept a loop.
+  int min_geometric_inliers = 20;
+
+  double min_inlier_ratio = 0.3;
+
+  /// Cap how many high-scoring descriptor candidates are verified.
+  int max_candidates_to_verify = 5;
+
+  double essential_ransac_threshold = 1.0;
+  double essential_ransac_confidence = 0.999;
+
+  /// Prefer essential-matrix verification when a calibrated camera is available.
+  bool prefer_essential = true;
+
+  int stats_interval = 30;
+
+  void validate() const;
+};
+
 /// Root configuration object. Defaults are usable without any file on disk.
 struct PipelineConfig {
   CameraConfig camera;
@@ -260,6 +305,7 @@ struct PipelineConfig {
   FeatureConfig features;
   VisualOdometryConfig vo;
   MappingConfig mapping;
+  LoopClosureConfig loop;
 
   /// Reads a configuration file in OpenCV FileStorage format (YAML or XML).
   /// Missing keys keep their default value.

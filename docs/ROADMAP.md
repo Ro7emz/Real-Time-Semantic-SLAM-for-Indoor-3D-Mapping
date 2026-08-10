@@ -66,7 +66,7 @@ This is visual odometry, not full SLAM (no landmarks, loops, or global BA).
 - Triangulation with finite / cheirality / parallax / reprojection checks.
 - ASCII PLY (+ optional CSV) export under `outputs/maps/` (gitignored).
 - Disabled by default; `--map` implies `--vo`.
-- No bundle adjustment, no loop closure.
+- No bundle adjustment; loop detection is Stage 7 (no pose-graph yet).
 
 Deliverables: `SparseMap`, `MappingStage`, Stage 5 tests.
 
@@ -78,28 +78,31 @@ Deliverables: `SparseMap`, `MappingStage`, Stage 5 tests.
 - Creates a new landmark only when no valid association can be propagated.
 - Observation list on each `MapPoint`; duplicate (frame, feature) rejected.
 - Stats: landmarks created / reused, observations added, associations rejected.
-- Still no loop closure, bag-of-words, pose-graph, or bundle adjustment.
+- Loop constraints are detected in Stage 7; pose-graph correction is later.
 
 Deliverables: extended `SparseMap` / `MappingStage`, Stage 6 tests.
 
-## Stage 7 — Python object detection and tracking
+## Stage 7 — Loop closure detection (implemented)
 
-- Detection of indoor objects (doors, chairs, tables, monitors, appliances) on
-  sampled frames.
-- Multi-object tracking to keep identities stable across frames.
-- Detections exchanged with the C++ side through a documented file or IPC
-  format, keeping the deep learning environment separate from the SLAM core.
+- Lightweight `LoopKeyframe` database (id, pose, reused ORB features).
+- Candidate retrieval by descriptor matching against older keyframes with a
+  configurable minimum keyframe separation (no Bag-of-Words yet).
+- Geometric verification via essential-matrix (calibrated) or fundamental-
+  matrix RANSAC; descriptor similarity alone is never enough.
+- Persistent `LoopConstraint` store with duplicate-pair suppression.
+- Does **not** run pose-graph optimisation or correct the trajectory.
 
-## Stage 8 — Semantic 3D mapping
+Deliverables: `LoopClosureDetector`, `LoopClosureStage`, Stage 7 tests with a
+deterministic synthetic revisit smoke.
 
-- Association of 2D detections with map points across multiple views.
-- Object-level fusion into 3D positions and extents, with class voting over
-  observations.
-- A semantic map combining geometry and object labels, exported for viewing.
+## Stage 8 — Pose-graph correction and SLAM refinement
 
-## Stage 9 — Performance optimization / SLAM refinement
+- Apply accepted loop constraints in a pose graph to correct drift.
+- Local bundle adjustment / multi-view landmark refinement as needed.
+- Profiling and performance work once the geometric pipeline is closed.
 
-- Place recognition, loop closure, and pose-graph optimisation (formerly
-  sketched as an earlier stage; deferred until the end-to-end pipeline exists).
-- Local bundle adjustment and multi-view landmark refinement.
-- Profiling, parallelism, optional GPU paths.
+## Stage 9 — Semantic mapping (Python object detection + fusion)
+
+- Detection of indoor objects on sampled frames; multi-object tracking.
+- Association of 2D detections with map geometry; class voting.
+- Semantic map export. Deep learning stays on the Python side.

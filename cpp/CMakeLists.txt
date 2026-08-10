@@ -46,6 +46,8 @@ add_library(rtslam_core STATIC
     src/visual_odometry_stage.cpp
     src/sparse_map.cpp
     src/mapping_stage.cpp
+    src/loop_closure.cpp
+    src/loop_closure_stage.cpp
 )
 
 target_include_directories(rtslam_core
@@ -100,4 +102,9 @@ if(RTSLAM_BUILD_TESTS)
     target_link_libraries(stage6_tests PRIVATE rtslam_core)
     target_compile_options(stage6_tests PRIVATE ${RTSLAM_WARNING_FLAGS})
     add_test(NAME stage6_tests COMMAND stage6_tests)
+
+    add_executable(stage7_tests tests/stage7_tests.cpp)
+    target_link_libraries(stage7_tests PRIVATE rtslam_core)
+    target_compile_options(stage7_tests PRIVATE ${RTSLAM_WARNING_FLAGS})
+    add_test(NAME stage7_tests COMMAND stage7_tests)
 endif()

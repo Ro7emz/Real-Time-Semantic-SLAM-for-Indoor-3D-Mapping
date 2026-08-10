@@ -22,18 +22,21 @@ logic lives in the library.
 | `VisualOdometryStage` | `rtslam/visual_odometry_stage.hpp` | Tracking state, unit-step accumulation, CSV export, overlay; publishes `FramePoseInfo`. |
 | `MapPoint` / `SparseMap` | `rtslam/sparse_map.hpp` | Persistent landmarks with multi-frame observations; PLY/CSV export. |
 | `MappingStage` | `rtslam/mapping_stage.hpp` | Triangulates new landmarks; tracks/reuses existing ones via Stage 3 indices. |
+| `LoopKeyframe` / `LoopConstraint` | `rtslam/loop_closure.hpp` | Keyframe DB + verified loop edges (no pose-graph solve yet). |
+| `LoopClosureDetector` / `LoopClosureStage` | `rtslam/loop_closure*.hpp` | Descriptor candidates + E/F geometric verify on VO keyframes. |
 | `VideoPipeline` | `rtslam/video_pipeline.hpp` | Drives source and stages, collects `PipelineStats`. |
-| `PipelineConfig` | `rtslam/pipeline_config.hpp` | Camera, video, features, VO, and mapping settings. |
+| `PipelineConfig` | `rtslam/pipeline_config.hpp` | Camera, video, features, VO, mapping, and loop settings. |
 | `ChessboardSpec` / `CalibrationCollector` / `CameraCalibrator` | `rtslam/camera_calibration.hpp` | Board geometry, diverse view collection, `calibrateCamera`. |
 
 ## Data flow
 
 ```
-VideoSource ──Frame──> [Undistort?] ──> [Features?] ──> [VO?] ──> [Mapping?] ──> [Display?]
-                              │              │             │           │
-                              │              └── FrameCorrespondences  │
-                              └── was_undistorted / calib              └── SparseMap
-                                                     └── FramePoseInfo
+VideoSource ──Frame──> [Undistort?] ──> [Features?] ──> [VO?] ──> [Mapping?] ──> [Loop?] ──> [Display?]
+                              │              │             │           │            │
+                              │              └── FrameCorrespondences  │            │
+                              └── was_undistorted / calib              └── SparseMap │
+                                                     └── FramePoseInfo               │
+                                                              FrameFeatures ─────────┘
 ```
 
 `VideoPipeline::run` calls `on_start` once per stage, then for every frame
@@ -149,13 +152,35 @@ SparseMap (persistent, multi-observation landmarks) → PLY / CSV
 ```
 
 Mapping does not re-run ORB or matching. Coordinates share Stage 4's unit-step
-diagnostic scale. There is no bundle adjustment or loop closure yet.
+diagnostic scale. There is no bundle adjustment yet.
+
+## Loop closure flow (Stage 7)
+
+```
+VO keyframe + FrameFeatures (reused ORB; no second extract)
+        │
+        ▼
+LoopKeyframeDatabase (exclude recent neighbours by min separation)
+        │
+        ▼
+Descriptor match (Hamming KNN + ratio + mutual/unique)
+        │
+        ▼
+Geometric verify: findEssentialMat + recoverPose  (or F-RANSAC fallback)
+        │
+        ▼
+LoopConstraintStore (duplicate pair suppressed)  — no pose-graph solve yet
+```
+
+Loop closure requires `--vo` (and therefore features). It is disabled by
+default. Accepted constraints are stored for a later pose-graph stage.
 
 ## Error handling
 
 Construction validates and throws: `VideoSourceError`, `ConfigError`,
 `CalibrationError`, `FeatureConfigError`, `VisualOdometryConfigError`,
-`VisualOdometryError`, `MappingConfigError`, `MappingError`. Steady-state
+`VisualOdometryError`, `MappingConfigError`, `MappingError`,
+`LoopClosureConfigError`, `LoopClosureError`. Steady-state
 `VideoSource::read` returns `false` at end of stream. Applications catch by
 type and map failures to a message and a non-zero exit code.
 
@@ -165,13 +190,14 @@ type and map failures to a message and a non-zero exit code.
 2. Add the source file to `rtslam_core` in `cpp/CMakeLists.txt`.
 3. Construct it in an application and call `pipeline.add_stage(...)`.
 
-Next planned stage: object detection bridge / semantic mapping (Stage 7+),
-with loop closure and BA deferred until the end-to-end pipeline exists.
+Next planned stage: pose-graph optimisation using stored `LoopConstraint`s
+(Stage 8), then semantic / object stages.
 
 ## Configuration
 
 Settings resolve in one direction: built-in defaults, then the file given with
 `--config`, then command line flags. `config/default.yaml` stays uncalibrated
-and keeps `features.enabled`, `vo.enabled`, and `mapping.enabled` at `0` on
-purpose. Real intrinsics come from `camera_calibration` output (gitignored).
-Feature matching, VO, and mapping are opt-in.
+and keeps `features.enabled`, `vo.enabled`, `mapping.enabled`, and
+`loop.enabled` at `0` on purpose. Real intrinsics come from
+`camera_calibration` output (gitignored). Feature matching, VO, mapping, and
+loop detection are opt-in.

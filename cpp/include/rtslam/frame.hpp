@@ -6,6 +6,7 @@
 
 #include "rtslam/frame_correspondences.hpp"
 #include "rtslam/frame_pose_info.hpp"
+#include "rtslam/orb_features.hpp"
 
 namespace rtslam {
 
@@ -34,6 +35,10 @@ struct Frame {
   /// replaced every frame). Empty / invalid when features are off or no
   /// previous frame exists yet.
   FrameCorrespondences correspondences;
+
+  /// ORB features for this frame, published by FeatureMatchStage for reuse by
+  /// loop closure (and later stages). Empty when features are off.
+  FrameFeatures features;
 
   /// Camera-to-world pose written by VisualOdometryStage (cleared or replaced
   /// every frame). Invalid when VO is off.

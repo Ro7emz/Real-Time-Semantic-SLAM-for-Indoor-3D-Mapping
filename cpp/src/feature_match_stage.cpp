@@ -104,6 +104,7 @@ bool FeatureMatchStage::process(Frame& frame) {
   if (frame.empty()) {
     last_stats_ = {};
     last_stats_.note = "blank frame";
+    frame.features = {};
     has_prev_ = false;
     prev_ = {};
     prev_index_ = -1;
@@ -153,6 +154,7 @@ bool FeatureMatchStage::process(Frame& frame) {
 
   print_stats(last_stats_, frame.index, false);
 
+  frame.features = curr;
   prev_ = std::move(curr);
   prev_index_ = frame.index;
   prev_timestamp_ms_ = frame.timestamp_ms;

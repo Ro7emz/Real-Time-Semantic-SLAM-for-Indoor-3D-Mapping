@@ -1,6 +1,6 @@
-// Video pipeline application (stages 1-5): decode, optional undistort,
+// Video pipeline application (stages 1-7): decode, optional undistort,
 // optional ORB feature matching, optional calibrated monocular VO, optional
-// sparse mapping, optional display.
+// sparse mapping, optional loop-closure detection, optional display.
 
 #include <cstdlib>
 #include <exception>
@@ -19,6 +19,7 @@
 
 #include "rtslam/display_stage.hpp"
 #include "rtslam/feature_match_stage.hpp"
+#include "rtslam/loop_closure_stage.hpp"
 #include "rtslam/mapping_stage.hpp"
 #include "rtslam/pipeline_config.hpp"
 #include "rtslam/undistort_stage.hpp"
@@ -36,6 +37,7 @@ struct CommandLine {
   std::optional<bool> features;
   std::optional<bool> vo;
   std::optional<bool> mapping;
+  std::optional<bool> loop;
   std::optional<bool> draw_keypoints;
   std::optional<bool> draw_matches;
   std::optional<bool> draw_trajectory;
@@ -53,6 +55,9 @@ struct CommandLine {
   std::optional<double> max_rotation;
   std::optional<std::string> trajectory_output;
   std::optional<std::string> map_output;
+  std::optional<int> loop_min_separation;
+  std::optional<int> loop_min_matches;
+  std::optional<int> loop_min_inliers;
   bool help = false;
 };
 
@@ -63,7 +68,7 @@ class UsageError : public std::runtime_error {
 };
 
 void print_usage(std::ostream& out, std::string_view program) {
-  out << "Real-Time Semantic SLAM :: video pipeline (stages 1-5)\n\n"
+  out << "Real-Time Semantic SLAM :: video pipeline (stages 1-7)\n\n"
       << "Usage:\n"
       << "  " << program << " <video-path> [options]\n\n"
       << "Options:\n"
@@ -82,6 +87,12 @@ void print_usage(std::ostream& out, std::string_view program) {
       << "  --no-vo                Force VO off (default).\n"
       << "  --map                  Enable sparse 3D mapping (implies --vo).\n"
       << "  --no-map               Force mapping off (default).\n"
+      << "  --loop                 Enable loop-closure detection (implies "
+         "--vo).\n"
+      << "  --no-loop              Force loop closure off (default).\n"
+      << "  --loop-min-separation <n>  Min keyframe gap for loop candidates.\n"
+      << "  --loop-min-matches <n> Minimum descriptor matches for a candidate.\n"
+      << "  --loop-min-inliers <n> Minimum geometric inliers to accept a loop.\n"
       << "  --map-output <path>    PLY path for the sparse map (mapping only).\n"
       << "  --draw-map             Overlay map point count (implies --map).\n"
       << "  --trajectory-output <path>  CSV path for the diagnostic "
@@ -109,14 +120,14 @@ void print_usage(std::ostream& out, std::string_view program) {
       << "Notes:\n"
       << "  VO/map coordinates are unit-step / direction-only diagnostic — "
          "NOT metres.\n"
-      << "  Stages 1-4 stay unchanged when --map is omitted.\n\n"
+      << "  --loop detects and verifies closures; it does not yet correct the "
+         "trajectory.\n"
+      << "  Stages 1-6 stay unchanged when --loop is omitted.\n\n"
       << "Examples:\n"
       << "  " << program << " data/raw/apartment_walk.mp4\n"
       << "  " << program
-      << " data/raw/apartment_walk.mp4 --features --draw-matches --display\n"
-      << "  " << program
       << " data/raw/room.mp4 --config config/camera_calib.yaml --undistort "
-         "--vo --map --display\n";
+         "--vo --map --loop --display\n";
 }
 
 std::string require_value(const std::vector<std::string>& args, std::size_t i,
@@ -183,6 +194,10 @@ CommandLine parse_command_line(const std::vector<std::string>& args) {
       cli.mapping = true;
     } else if (arg == "--no-map") {
       cli.mapping = false;
+    } else if (arg == "--loop") {
+      cli.loop = true;
+    } else if (arg == "--no-loop") {
+      cli.loop = false;
     } else if (arg == "--draw-map") {
       cli.draw_map = true;
       cli.mapping = true;
@@ -211,6 +226,15 @@ CommandLine parse_command_line(const std::vector<std::string>& args) {
       ++i;
     } else if (arg == "--map-output") {
       cli.map_output = require_value(args, i, arg);
+      ++i;
+    } else if (arg == "--loop-min-separation") {
+      cli.loop_min_separation = parse_int(require_value(args, i, arg), arg);
+      ++i;
+    } else if (arg == "--loop-min-matches") {
+      cli.loop_min_matches = parse_int(require_value(args, i, arg), arg);
+      ++i;
+    } else if (arg == "--loop-min-inliers") {
+      cli.loop_min_inliers = parse_int(require_value(args, i, arg), arg);
       ++i;
     } else if (arg == "--max-frames") {
       const int value = parse_int(require_value(args, i, arg), arg);
@@ -383,6 +407,7 @@ int main(int argc, char** argv) {
     bool features = cli.features.value_or(config.features.enabled);
     bool vo = cli.vo.value_or(config.vo.enabled);
     bool mapping = cli.mapping.value_or(config.mapping.enabled);
+    bool loop = cli.loop.value_or(config.loop.enabled);
     const double scale = cli.scale.value_or(config.video.display_scale);
     const int max_frames = cli.max_frames.value_or(config.video.max_frames);
 
@@ -435,12 +460,28 @@ int main(int argc, char** argv) {
     if (cli.map_output) {
       config.mapping.map_output = *cli.map_output;
     }
+    if (cli.loop_min_separation) {
+      config.loop.min_keyframe_separation = *cli.loop_min_separation;
+    }
+    if (cli.loop_min_matches) {
+      config.loop.min_descriptor_matches = *cli.loop_min_matches;
+    }
+    if (cli.loop_min_inliers) {
+      config.loop.min_geometric_inliers = *cli.loop_min_inliers;
+    }
 
-    // --map implies --vo; --vo implies features.
+    // --map / --loop imply --vo; --vo implies features.
     if (mapping) {
       if (cli.vo && !*cli.vo) {
         throw rtslam::MappingError(
             "--map requires visual odometry; remove --no-vo.");
+      }
+      vo = true;
+    }
+    if (loop) {
+      if (cli.vo && !*cli.vo) {
+        throw rtslam::LoopClosureError(
+            "--loop requires visual odometry; remove --no-vo.");
       }
       vo = true;
     }
@@ -455,9 +496,11 @@ int main(int argc, char** argv) {
     config.features.enabled = features;
     config.vo.enabled = vo;
     config.mapping.enabled = mapping;
+    config.loop.enabled = loop;
     config.features.validate();
     config.vo.validate();
     config.mapping.validate();
+    config.loop.validate();
 
     if (undistort && !cli.config_path) {
       throw rtslam::CalibrationError(
@@ -485,6 +528,9 @@ int main(int argc, char** argv) {
     if (mapping && !vo) {
       throw rtslam::MappingError("--map requires --vo.");
     }
+    if (loop && !vo) {
+      throw rtslam::LoopClosureError("--loop requires --vo.");
+    }
 
     rtslam::VideoSource source(cli.video_path);
     print_video_info(source);
@@ -496,7 +542,7 @@ int main(int argc, char** argv) {
     const double container_fps = source.metadata().fps;
     rtslam::VideoPipeline pipeline(std::move(source));
 
-    // Order: undistort → features → vo → mapping → display.
+    // Order: undistort → features → vo → mapping → loop → display.
     if (undistort) {
       pipeline.add_stage(
           std::make_shared<rtslam::UndistortStage>(config.camera));
@@ -533,6 +579,19 @@ int main(int argc, char** argv) {
       pipeline.add_stage(mapping_stage);
       std::cout << "Sparse mapping stage enabled "
                    "(persistent triangulated points; diagnostic units).\n";
+    }
+
+    std::shared_ptr<rtslam::LoopClosureStage> loop_stage;
+    if (loop) {
+      std::optional<rtslam::CameraConfig> cam;
+      if (config.camera.is_calibrated()) {
+        cam = config.camera;
+      }
+      loop_stage = std::make_shared<rtslam::LoopClosureStage>(
+          config.loop, config.features, cam);
+      pipeline.add_stage(loop_stage);
+      std::cout << "Loop closure detection enabled "
+                   "(verify only; no pose-graph correction yet).\n";
     }
 
     std::shared_ptr<rtslam::DisplayStage> display_stage;
@@ -581,6 +640,12 @@ int main(int argc, char** argv) {
     return EXIT_FAILURE;
   } catch (const rtslam::MappingError& e) {
     std::cerr << "Mapping error: " << e.what() << '\n';
+    return EXIT_FAILURE;
+  } catch (const rtslam::LoopClosureConfigError& e) {
+    std::cerr << "Loop configuration error: " << e.what() << '\n';
+    return EXIT_FAILURE;
+  } catch (const rtslam::LoopClosureError& e) {
+    std::cerr << "Loop closure error: " << e.what() << '\n';
     return EXIT_FAILURE;
   } catch (const rtslam::CalibrationError& e) {
     std::cerr << "Calibration error: " << e.what() << '\n';
