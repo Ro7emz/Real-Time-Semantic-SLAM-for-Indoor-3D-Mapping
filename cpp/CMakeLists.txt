@@ -13,7 +13,7 @@ if(NOT DEFINED PROJECT_NAME)
 endif()
 
 find_package(OpenCV REQUIRED COMPONENTS
-    core imgproc highgui videoio calib3d features2d)
+    core imgproc highgui videoio calib3d features2d dnn)
 message(STATUS "  OpenCV     : ${OpenCV_VERSION} (${OpenCV_DIR})")
 
 # Warning flags shared by every target in this directory.
@@ -50,6 +50,9 @@ add_library(rtslam_core STATIC
     src/loop_closure_stage.cpp
     src/pose_graph.cpp
     src/pose_graph_stage.cpp
+    src/semantic.cpp
+    src/semantic_dnn.cpp
+    src/semantic_stage.cpp
 )
 
 target_include_directories(rtslam_core
@@ -114,4 +117,11 @@ if(RTSLAM_BUILD_TESTS)
     target_link_libraries(stage8_tests PRIVATE rtslam_core)
     target_compile_options(stage8_tests PRIVATE ${RTSLAM_WARNING_FLAGS})
     add_test(NAME stage8_tests COMMAND stage8_tests)
+
+    add_executable(stage9_tests tests/stage9_tests.cpp)
+    target_link_libraries(stage9_tests PRIVATE rtslam_core)
+    target_compile_options(stage9_tests PRIVATE ${RTSLAM_WARNING_FLAGS})
+    add_test(NAME stage9_tests COMMAND stage9_tests)
+    set_tests_properties(stage9_tests PROPERTIES
+        WORKING_DIRECTORY ${CMAKE_SOURCE_DIR})
 endif()

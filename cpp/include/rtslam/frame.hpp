@@ -7,6 +7,7 @@
 #include "rtslam/frame_correspondences.hpp"
 #include "rtslam/frame_pose_info.hpp"
 #include "rtslam/orb_features.hpp"
+#include "rtslam/semantic.hpp"
 
 namespace rtslam {
 
@@ -43,6 +44,11 @@ struct Frame {
   /// Camera-to-world pose written by VisualOdometryStage (cleared or replaced
   /// every frame). Invalid when VO is off.
   FramePoseInfo pose_info;
+
+  /// Semantic segmentation result written by SemanticStage (cleared or
+  /// replaced when a fresh inference runs; may be reused across interval
+  /// skips). Empty when semantic is off.
+  SemanticMask semantic;
 
   [[nodiscard]] bool empty() const noexcept { return image.empty(); }
 };

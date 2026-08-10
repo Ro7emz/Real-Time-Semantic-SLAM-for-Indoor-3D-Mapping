@@ -8,10 +8,9 @@ objects, and places those objects into the map.
 C++ handles the classical computer vision and SLAM core, where per-frame latency
 matters. Python handles deep learning, experimentation and evaluation.
 
-**Status: stage 8 of 9.** Video pipeline through sparse mapping, loop-closure
-detection, and pose-graph *optimisation* are implemented. Full bundle
-adjustment and object/semantic mapping are not implemented yet — see
-[docs/ROADMAP.md](docs/ROADMAP.md).
+**Status: stage 9 of 10.** Geometric SLAM through pose-graph optimisation is
+implemented, plus optional 2D semantic segmentation (OpenCV DNN / ONNX).
+Semantic 3D fusion is not implemented yet — see [docs/ROADMAP.md](docs/ROADMAP.md).
 
 Stage 2 was verified with synthetic tests and with one real phone-camera
 setup (chessboard capture, calibration YAML load, resolution-matched
@@ -67,15 +66,14 @@ Windows SDK 10.0.26100) and OpenCV 4.12.0 built by vcpkg.
 ```powershell
 git clone https://github.com/microsoft/vcpkg.git C:\vcpkg
 C:\vcpkg\bootstrap-vcpkg.bat
-C:\vcpkg\vcpkg.exe install "opencv4[core,calib3d,highgui,win32ui,ffmpeg,jpeg,png,fs,thread,intrinsics]:x64-windows"
+C:\vcpkg\vcpkg.exe install "opencv4[core,calib3d,highgui,win32ui,ffmpeg,jpeg,png,fs,thread,intrinsics,dnn]:x64-windows"
 ```
 
 The feature list is deliberate. `ffmpeg` is **not** a default feature and is what
 enables MP4 and MOV decoding in `videoio`; `highgui` with `win32ui` is required
 for `--display`, since `imshow` throws at runtime without a GUI backend;
-`calib3d` is needed from stage 2 on. The default `dnn` feature is skipped
-because it pulls in protobuf for a much longer build and object detection runs
-on the Python side. Expect roughly 25 minutes, mostly spent compiling ffmpeg.
+`calib3d` is needed from stage 2 on; `dnn` is required for Stage 9 ONNX
+segmentation. Expect a longer first build when enabling `dnn` (protobuf).
 
 **Windows, prebuilt** — download from [opencv.org](https://opencv.org/releases/),
 extract to `C:\opencv`, and configure with `-DOpenCV_DIR=C:\opencv\build`. The
@@ -165,6 +163,12 @@ Options:
 | `--no-pose-graph` | Force pose-graph off (default). |
 | `--pose-graph-max-iterations <n>` | Gauss-Newton iteration limit. |
 | `--pose-graph-convergence <eps>` | Relative error convergence threshold. |
+| `--semantic` | Enable 2D ONNX semantic segmentation via OpenCV DNN (independent of VO). |
+| `--no-semantic` | Force semantic off (default). |
+| `--semantic-model <path>` | Local ONNX model path (weights not in Git). |
+| `--semantic-labels <path>` | Label list (one name per line). |
+| `--draw-semantic` | Overlay class colours (implies `--semantic`). |
+| `--semantic-interval <n>` | Run inference every n frames. |
 | `--trajectory-output <path>` | CSV path for the diagnostic trajectory (VO only). |
 | `--draw-trajectory` | Overlay top-down unit-step X–Z path (implies `--vo`). |
 | `-h`, `--help` | Show usage. |
@@ -526,22 +530,53 @@ ctest --test-dir build --output-on-failure
 .\build\bin\stage8_tests.exe
 ```
 
+## Semantic segmentation (stage 9)
+
+Stage 9 runs **2D semantic segmentation** with OpenCV DNN on a local ONNX
+model and publishes a `SemanticMask` on each frame. Stage 10 will fuse those
+labels into the sparse map later (planned).
+
+### Backend and labels
+
+- **Backend:** OpenCV `dnn` + ONNX (CPU). Requires OpenCV built with `dnn`.
+- **Labels:** ADE20K 150-class names in `models/semantic/ade20k_labels.txt`
+  (wall, floor, chair, table, sofa, door, windowpane, cabinet, …).
+- **Weights:** not shipped. Place an ADE20K ONNX model under
+  `models/semantic/` — see that folder’s README.
+
+### Run
+
+```powershell
+.\build\bin\video_pipeline.exe data\raw\synthetic_walk.mp4 `
+    --semantic --semantic-model models\semantic\segformer_b0_ade20k.onnx `
+    --semantic-labels models\semantic\ade20k_labels.txt `
+    --draw-semantic --display --semantic-interval 2 --max-frames 100
+```
+
+No VO/map/loop required. If the model path is missing, the app exits with a
+clear error.
+
+### Tests
+
+```powershell
+.\build\bin\stage9_tests.exe
+```
+
+Stage 9 unit tests cover helpers and overlay paths — they do **not** download
+neural weights.
+
 ## Configuration
 
 `config/default.yaml` is a documented sample. Its `camera` intrinsics stay at
 zero — do not invent fake values there. Run `camera_calibration` and point
 `--config` at the generated file (for example `config/camera_calib.yaml`, which
-is a local artifact). The `video` section controls display and undistort; the
-`features` section controls ORB matching; the `vo` section controls visual
-odometry; the `mapping` section controls sparse triangulation; the `loop`
-section controls loop-closure detection; the `pose_graph` section controls
-pose-graph optimisation (all off by default). Command line flags override file
-values. Copy machine-specific settings to `config/local.yaml` (git-ignored).
-Loaded calibration numerical intrinsics are not printed to the console.
+is a local artifact). Enable flags for features/VO/mapping/loop/pose_graph/
+semantic stay at `0` by default. Command line flags override file values.
 
 ## Python environment
 
-Not needed for stages 1–8. When the deep learning stages start:
+Not needed for stages 1–9 geometric/semantic C++ paths. When later Python
+experimentation starts:
 
 ```bash
 python -m venv .venv
@@ -560,7 +595,8 @@ pip install -r python/requirements.txt
 6. **Landmark tracking** — multi-frame observations on the same MapPoint.
 7. **Loop closure detection** — keyframe DB, candidate retrieval, geometric verify.
 8. **Pose-graph optimisation** — apply loop constraints; correct keyframe poses.
-9. **Semantic mapping / performance** — object fusion, BA, profiling.
+9. **Semantic segmentation** — 2D ONNX/OpenCV DNN masks (ADE20K-style).
+10. **Semantic 3D mapping** — fuse labels into the sparse map (votes).
 
 [docs/ROADMAP.md](docs/ROADMAP.md) describes each stage in detail;
 [docs/architecture.md](docs/architecture.md) covers the C++ design and how to add

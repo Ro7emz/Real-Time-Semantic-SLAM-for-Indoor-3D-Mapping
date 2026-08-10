@@ -336,6 +336,59 @@ struct PoseGraphConfig {
   void validate() const;
 };
 
+/// Thrown when semantic-segmentation settings are invalid.
+class SemanticConfigError : public std::runtime_error {
+ public:
+  explicit SemanticConfigError(const std::string& message)
+      : std::runtime_error(message) {}
+};
+
+/// Thrown by semantic stages when the model cannot be loaded or inference fails.
+class SemanticError : public std::runtime_error {
+ public:
+  explicit SemanticError(const std::string& message)
+      : std::runtime_error(message) {}
+};
+
+/// Semantic segmentation settings. Disabled by default. Independent of VO.
+struct SemanticConfig {
+  bool enabled = false;
+
+  /// Path to an ONNX segmentation model (required when enabled).
+  std::string model_path = "models/semantic/segformer_b0_ade20k.onnx";
+
+  /// One class name per line (ADE20K-style). Empty tries a sibling default.
+  std::string labels_path = "models/semantic/ade20k_labels.txt";
+
+  /// Network input size (letterboxed).
+  int input_width = 512;
+  int input_height = 512;
+
+  /// Pixel scale before mean/std (typical ImageNet: 1/255).
+  double blob_scale = 0.00392156862745098;  // 1/255
+  /// Per-channel mean in scaled space (ImageNet RGB with swap_rb=true).
+  double mean0 = 0.485;
+  double mean1 = 0.456;
+  double mean2 = 0.406;
+  /// Per-channel std in scaled space (ImageNet RGB). Use 1,1,1 to disable.
+  double std0 = 0.229;
+  double std1 = 0.224;
+  double std2 = 0.225;
+  /// If true, convert BGR→RGB for the network.
+  bool swap_rb = true;
+
+  /// Run inference every N frames (N>=1). Skipped frames reuse last mask.
+  int inference_interval = 1;
+
+  bool draw_semantic = false;
+  double overlay_alpha = 0.45;
+  bool draw_legend = true;
+
+  int stats_interval = 30;
+
+  void validate() const;
+};
+
 /// Root configuration object. Defaults are usable without any file on disk.
 struct PipelineConfig {
   CameraConfig camera;
@@ -345,6 +398,7 @@ struct PipelineConfig {
   MappingConfig mapping;
   LoopClosureConfig loop;
   PoseGraphConfig pose_graph;
+  SemanticConfig semantic;
 
   /// Reads a configuration file in OpenCV FileStorage format (YAML or XML).
   /// Missing keys keep their default value.

@@ -141,3 +141,26 @@ pose_graph:
    loop_edge_weight: 1.0
    trajectory_output: ""
    update_map: 1
+
+semantic:
+   # 2D semantic segmentation via OpenCV DNN (ONNX). Default off.
+   # Independent of VO/map/loop. Requires a local ONNX model (not in Git).
+   # See models/semantic/README.md. Overridden by --semantic / --no-semantic.
+   enabled: 0
+   model_path: "models/semantic/segformer_b0_ade20k.onnx"
+   labels_path: "models/semantic/ade20k_labels.txt"
+   input_width: 512
+   input_height: 512
+   blob_scale: 0.00392156862745098
+   mean0: 0.485
+   mean1: 0.456
+   mean2: 0.406
+   std0: 0.229
+   std1: 0.224
+   std2: 0.225
+   swap_rb: 1
+   inference_interval: 1
+   draw_semantic: 0
+   overlay_alpha: 0.45
+   draw_legend: 1
+   stats_interval: 30

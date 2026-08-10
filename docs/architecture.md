@@ -26,21 +26,20 @@ logic lives in the library.
 | `LoopClosureDetector` / `LoopClosureStage` | `rtslam/loop_closure*.hpp` | Descriptor candidates + E/F geometric verify on VO keyframes. |
 | `PoseGraph` / `PoseGraphOptimizer` | `rtslam/pose_graph.hpp` | SE(3) pose graph + Gauss-Newton correction (no BA). |
 | `PoseGraphStage` | `rtslam/pose_graph_stage.hpp` | Builds/optimises graph on finish; exports raw/corrected trajectories. |
+| `SemanticMask` / helpers | `rtslam/semantic.hpp` | Class mask, letterbox, argmax, overlay (model-independent). |
+| `SemanticDnnBackend` / `SemanticStage` | `rtslam/semantic_*.hpp` | OpenCV DNN ONNX inference; publishes `Frame::semantic`. |
 | `VideoPipeline` | `rtslam/video_pipeline.hpp` | Drives source and stages, collects `PipelineStats`. |
-| `PipelineConfig` | `rtslam/pipeline_config.hpp` | Camera, video, features, VO, mapping, loop, and pose-graph settings. |
+| `PipelineConfig` | `rtslam/pipeline_config.hpp` | Camera through semantic settings. |
 | `ChessboardSpec` / `CalibrationCollector` / `CameraCalibrator` | `rtslam/camera_calibration.hpp` | Board geometry, diverse view collection, `calibrateCamera`. |
 
 ## Data flow
 
 ```
-VideoSource ──Frame──> [Undistort?] ──> [Features?] ──> [VO?] ──> [Mapping?] ──> [Loop?] ──> [PoseGraph?] ──> [Display?]
-                              │              │             │           │            │              │
-                              │              └── FrameCorrespondences  │            │              │
-                              └── was_undistorted / calib              └── SparseMap │              │
-                                                     └── FramePoseInfo               │              │
-                                                              FrameFeatures ─────────┘              │
-                                                                   LoopConstraint ──────────────────┘
+VideoSource ──Frame──> [Undistort?] ──> [Features?] ──> [VO?] ──> [Mapping?] ──> [Loop?] ──> [PoseGraph?] ──> [Semantic?] ──> [Display?]
 ```
+
+Semantic segmentation is optional and independent: `VideoSource → Semantic → Display`
+is a valid configuration.
 
 `VideoPipeline::run` calls `on_start` once per stage, then for every frame
 invokes each stage in insertion order. A stage returning `false` from `process`
@@ -204,13 +203,31 @@ Update keyframe poses; export trajectories; optional map point transform
 Scale remains unit-step / diagnostic — not metres. This is global pose
 correction, not full bundle adjustment.
 
+## Semantic segmentation flow (Stage 9)
+
+```
+Frame BGR
+   │
+   ▼
+letterbox (preserve aspect) → blobFromImage → OpenCV DNN ONNX forward
+   │
+   ▼
+argmax over classes → unletterbox to original resolution → SemanticMask
+   │
+   ▼
+optional colour overlay on frame.image  (DisplayStage only shows the image)
+```
+
+Requires OpenCV built with the `dnn` module and a local ONNX file (weights are
+gitignored). Default label list is ADE20K (`models/semantic/ade20k_labels.txt`).
+
 ## Error handling
 
 Construction validates and throws: `VideoSourceError`, `ConfigError`,
 `CalibrationError`, `FeatureConfigError`, `VisualOdometryConfigError`,
 `VisualOdometryError`, `MappingConfigError`, `MappingError`,
 `LoopClosureConfigError`, `LoopClosureError`, `PoseGraphConfigError`,
-`PoseGraphError`. Steady-state
+`PoseGraphError`, `SemanticConfigError`, `SemanticError`. Steady-state
 `VideoSource::read` returns `false` at end of stream. Applications catch by
 type and map failures to a message and a non-zero exit code.
 
@@ -220,14 +237,12 @@ type and map failures to a message and a non-zero exit code.
 2. Add the source file to `rtslam_core` in `cpp/CMakeLists.txt`.
 3. Construct it in an application and call `pipeline.add_stage(...)`.
 
-Next planned stage: semantic / object mapping (Stage 9), plus later BA and
-performance work.
+Next planned stage: semantic 3D fusion (Stage 10).
 
 ## Configuration
 
 Settings resolve in one direction: built-in defaults, then the file given with
 `--config`, then command line flags. `config/default.yaml` stays uncalibrated
-and keeps `features.enabled`, `vo.enabled`, `mapping.enabled`, `loop.enabled`,
-and `pose_graph.enabled` at `0` on purpose. Real intrinsics come from
-`camera_calibration` output (gitignored). Feature matching, VO, mapping, loop
-detection, and pose-graph optimisation are opt-in.
+and keeps stage enable flags at `0` on purpose. Real intrinsics come from
+`camera_calibration` output (gitignored). All geometric and semantic stages are
+opt-in.

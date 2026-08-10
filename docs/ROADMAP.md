@@ -109,9 +109,22 @@ deterministic synthetic revisit smoke.
 Deliverables: `PoseGraph`, `PoseGraphOptimizer`, `PoseGraphStage`, Stage 8 tests
 with a deterministic synthetic drift/closure smoke.
 
-## Stage 9 — Semantic mapping (Python object detection + fusion)
+## Stage 9 — Semantic segmentation (2D, implemented)
 
-- Detection of indoor objects on sampled frames; multi-object tracking.
-- Association of 2D detections with map geometry; class voting.
-- Semantic map export. Deep learning stays on the Python side.
-- Later: local BA / multi-view refinement and performance work.
+- Optional OpenCV DNN stage running an ONNX segmentation network.
+- Publishes `SemanticMask` on each `Frame` (class ids, optional confidence,
+  label names) for Stage 10 fusion later.
+- Letterbox preprocess with aspect-ratio preservation; argmax + unletterbox.
+- Optional colour overlay / legend (`--draw-semantic`).
+- Configurable inference interval for real-time budgets.
+- Independent of VO/mapping/loop — `video → semantic → display` is supported.
+- Model weights are **not** in Git; load from `models/semantic/*.onnx`.
+
+Deliverables: `SemanticMask` helpers, `SemanticDnnBackend`, `SemanticStage`,
+ADE20K label list, Stage 9 tests (no weight download required).
+
+## Stage 10 — Semantic 3D mapping (planned)
+
+- Fuse 2D semantic labels with MapPoints / sparse geometry across views.
+- Object-level aggregation and class voting.
+- Semantic map export. Deep learning remains optional / external weights.

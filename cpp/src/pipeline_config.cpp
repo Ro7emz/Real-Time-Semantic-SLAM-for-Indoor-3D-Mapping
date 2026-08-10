@@ -301,6 +301,37 @@ void PoseGraphConfig::validate() const {
   }
 }
 
+void SemanticConfig::validate() const {
+  if (input_width < 32 || input_height < 32) {
+    throw SemanticConfigError(
+        "semantic.input_width/height must be at least 32.");
+  }
+  if (!(blob_scale > 0.0) || !std::isfinite(blob_scale)) {
+    throw SemanticConfigError(
+        "semantic.blob_scale must be a finite value greater than 0.");
+  }
+  if (!std::isfinite(mean0) || !std::isfinite(mean1) || !std::isfinite(mean2)) {
+    throw SemanticConfigError("semantic mean0/1/2 must be finite.");
+  }
+  if (!(std0 > 0.0) || !(std1 > 0.0) || !(std2 > 0.0) || !std::isfinite(std0) ||
+      !std::isfinite(std1) || !std::isfinite(std2)) {
+    throw SemanticConfigError(
+        "semantic std0/1/2 must be finite values greater than 0.");
+  }
+  if (inference_interval < 1) {
+    throw SemanticConfigError(
+        "semantic.inference_interval must be at least 1.");
+  }
+  if (!(overlay_alpha >= 0.0) || !(overlay_alpha <= 1.0) ||
+      !std::isfinite(overlay_alpha)) {
+    throw SemanticConfigError("semantic.overlay_alpha must be in [0, 1].");
+  }
+  if (stats_interval < 0) {
+    throw SemanticConfigError(
+        "semantic.stats_interval must not be negative (use 0 to silence).");
+  }
+}
+
 void CameraConfig::validate_calibrated() const {
   if (!is_calibrated()) {
     throw CalibrationError(
@@ -546,6 +577,39 @@ PipelineConfig PipelineConfig::load(const std::filesystem::path& path) {
         read_bool(pg, "update_map", config.pose_graph.update_map);
   }
 
+  if (const cv::FileNode sem = fs["semantic"]; !sem.empty()) {
+    config.semantic.enabled =
+        read_bool(sem, "enabled", config.semantic.enabled);
+    config.semantic.model_path =
+        read_string(sem, "model_path", config.semantic.model_path);
+    config.semantic.labels_path =
+        read_string(sem, "labels_path", config.semantic.labels_path);
+    config.semantic.input_width =
+        read_int(sem, "input_width", config.semantic.input_width);
+    config.semantic.input_height =
+        read_int(sem, "input_height", config.semantic.input_height);
+    config.semantic.blob_scale =
+        read_double(sem, "blob_scale", config.semantic.blob_scale);
+    config.semantic.mean0 = read_double(sem, "mean0", config.semantic.mean0);
+    config.semantic.mean1 = read_double(sem, "mean1", config.semantic.mean1);
+    config.semantic.mean2 = read_double(sem, "mean2", config.semantic.mean2);
+    config.semantic.std0 = read_double(sem, "std0", config.semantic.std0);
+    config.semantic.std1 = read_double(sem, "std1", config.semantic.std1);
+    config.semantic.std2 = read_double(sem, "std2", config.semantic.std2);
+    config.semantic.swap_rb =
+        read_bool(sem, "swap_rb", config.semantic.swap_rb);
+    config.semantic.inference_interval =
+        read_int(sem, "inference_interval", config.semantic.inference_interval);
+    config.semantic.draw_semantic =
+        read_bool(sem, "draw_semantic", config.semantic.draw_semantic);
+    config.semantic.overlay_alpha =
+        read_double(sem, "overlay_alpha", config.semantic.overlay_alpha);
+    config.semantic.draw_legend =
+        read_bool(sem, "draw_legend", config.semantic.draw_legend);
+    config.semantic.stats_interval =
+        read_int(sem, "stats_interval", config.semantic.stats_interval);
+  }
+
   if (!(config.video.display_scale > 0.0)) {
     throw ConfigError("video.display_scale must be greater than 0 in '" +
                       path.string() + "'.");
@@ -587,6 +651,13 @@ PipelineConfig PipelineConfig::load(const std::filesystem::path& path) {
     config.pose_graph.validate();
   } catch (const PoseGraphConfigError& e) {
     throw ConfigError(std::string("Invalid pose_graph section in '") +
+                      path.string() + "': " + e.what());
+  }
+
+  try {
+    config.semantic.validate();
+  } catch (const SemanticConfigError& e) {
+    throw ConfigError(std::string("Invalid semantic section in '") +
                       path.string() + "': " + e.what());
   }
 
@@ -734,6 +805,22 @@ void PipelineConfig::save(const std::filesystem::path& path) const {
      << pose_graph.loop_edge_weight << "trajectory_output"
      << pose_graph.trajectory_output << "update_map"
      << (pose_graph.update_map ? 1 : 0) << "}";
+
+  fs << "semantic"
+     << "{"
+     << "enabled" << (semantic.enabled ? 1 : 0) << "model_path"
+     << semantic.model_path << "labels_path" << semantic.labels_path
+     << "input_width" << semantic.input_width << "input_height"
+     << semantic.input_height << "blob_scale" << semantic.blob_scale << "mean0"
+     << semantic.mean0 << "mean1" << semantic.mean1 << "mean2" << semantic.mean2
+     << "std0" << semantic.std0 << "std1" << semantic.std1 << "std2"
+     << semantic.std2 << "swap_rb" << (semantic.swap_rb ? 1 : 0)
+     << "inference_interval"
+     << semantic.inference_interval << "draw_semantic"
+     << (semantic.draw_semantic ? 1 : 0) << "overlay_alpha"
+     << semantic.overlay_alpha << "draw_legend"
+     << (semantic.draw_legend ? 1 : 0) << "stats_interval"
+     << semantic.stats_interval << "}";
 }
 
 }  // namespace rtslam

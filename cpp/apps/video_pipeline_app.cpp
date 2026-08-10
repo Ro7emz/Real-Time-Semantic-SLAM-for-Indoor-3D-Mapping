@@ -1,7 +1,7 @@
-// Video pipeline application (stages 1-8): decode, optional undistort,
+// Video pipeline application (stages 1-9): decode, optional undistort,
 // optional ORB feature matching, optional calibrated monocular VO, optional
 // sparse mapping, optional loop-closure detection, optional pose-graph
-// optimisation, optional display.
+// optimisation, optional semantic segmentation, optional display.
 
 #include <cstdlib>
 #include <exception>
@@ -24,6 +24,7 @@
 #include "rtslam/mapping_stage.hpp"
 #include "rtslam/pipeline_config.hpp"
 #include "rtslam/pose_graph_stage.hpp"
+#include "rtslam/semantic_stage.hpp"
 #include "rtslam/undistort_stage.hpp"
 #include "rtslam/video_pipeline.hpp"
 #include "rtslam/video_source.hpp"
@@ -41,6 +42,7 @@ struct CommandLine {
   std::optional<bool> mapping;
   std::optional<bool> loop;
   std::optional<bool> pose_graph;
+  std::optional<bool> semantic;
   std::optional<bool> draw_keypoints;
   std::optional<bool> draw_matches;
   std::optional<bool> draw_trajectory;
@@ -63,6 +65,10 @@ struct CommandLine {
   std::optional<int> loop_min_inliers;
   std::optional<int> pose_graph_max_iterations;
   std::optional<double> pose_graph_convergence;
+  std::optional<std::string> semantic_model;
+  std::optional<std::string> semantic_labels;
+  std::optional<int> semantic_interval;
+  std::optional<bool> draw_semantic;
   bool help = false;
 };
 
@@ -73,7 +79,7 @@ class UsageError : public std::runtime_error {
 };
 
 void print_usage(std::ostream& out, std::string_view program) {
-  out << "Real-Time Semantic SLAM :: video pipeline (stages 1-8)\n\n"
+  out << "Real-Time Semantic SLAM :: video pipeline (stages 1-9)\n\n"
       << "Usage:\n"
       << "  " << program << " <video-path> [options]\n\n"
       << "Options:\n"
@@ -101,6 +107,13 @@ void print_usage(std::ostream& out, std::string_view program) {
       << "  --pose-graph-max-iterations <n>  Gauss-Newton iteration limit.\n"
       << "  --pose-graph-convergence <eps>  Relative error convergence "
          "threshold.\n"
+      << "  --semantic             Enable 2D semantic segmentation (ONNX via "
+         "OpenCV DNN; independent of VO).\n"
+      << "  --no-semantic          Force semantic off (default).\n"
+      << "  --semantic-model <path>  Local ONNX model path.\n"
+      << "  --semantic-labels <path> Label list (one name per line).\n"
+      << "  --draw-semantic        Overlay class colours (implies --semantic).\n"
+      << "  --semantic-interval <n> Run inference every n frames.\n"
       << "  --loop-min-separation <n>  Min keyframe gap for loop candidates.\n"
       << "  --loop-min-matches <n> Minimum descriptor matches for a candidate.\n"
       << "  --loop-min-inliers <n> Minimum geometric inliers to accept a loop.\n"
@@ -133,9 +146,15 @@ void print_usage(std::ostream& out, std::string_view program) {
          "NOT metres.\n"
       << "  --loop detects/verifies closures; --pose-graph corrects keyframe "
          "poses (no full BA).\n"
-      << "  Stages 1-7 stay unchanged when --pose-graph is omitted.\n\n"
+      << "  --semantic runs 2D ONNX segmentation; Stage 10 will fuse labels "
+         "into the sparse map later (planned).\n"
+      << "  Stages 1-8 stay unchanged when --semantic is omitted.\n\n"
       << "Examples:\n"
       << "  " << program << " data/raw/apartment_walk.mp4\n"
+      << "  " << program
+      << " data/raw/room.mp4 --semantic --semantic-model "
+         "models/semantic/segformer_b0_ade20k.onnx "
+         "--draw-semantic --display\n"
       << "  " << program
       << " data/raw/room.mp4 --config config/camera_calib.yaml --undistort "
          "--vo --map --loop --pose-graph --display\n";
@@ -213,6 +232,13 @@ CommandLine parse_command_line(const std::vector<std::string>& args) {
       cli.pose_graph = true;
     } else if (arg == "--no-pose-graph") {
       cli.pose_graph = false;
+    } else if (arg == "--semantic") {
+      cli.semantic = true;
+    } else if (arg == "--no-semantic") {
+      cli.semantic = false;
+    } else if (arg == "--draw-semantic") {
+      cli.draw_semantic = true;
+      cli.semantic = true;
     } else if (arg == "--draw-map") {
       cli.draw_map = true;
       cli.mapping = true;
@@ -258,6 +284,15 @@ CommandLine parse_command_line(const std::vector<std::string>& args) {
     } else if (arg == "--pose-graph-convergence") {
       cli.pose_graph_convergence =
           parse_double(require_value(args, i, arg), arg);
+      ++i;
+    } else if (arg == "--semantic-model") {
+      cli.semantic_model = require_value(args, i, arg);
+      ++i;
+    } else if (arg == "--semantic-labels") {
+      cli.semantic_labels = require_value(args, i, arg);
+      ++i;
+    } else if (arg == "--semantic-interval") {
+      cli.semantic_interval = parse_int(require_value(args, i, arg), arg);
       ++i;
     } else if (arg == "--max-frames") {
       const int value = parse_int(require_value(args, i, arg), arg);
@@ -432,6 +467,7 @@ int main(int argc, char** argv) {
     bool mapping = cli.mapping.value_or(config.mapping.enabled);
     bool loop = cli.loop.value_or(config.loop.enabled);
     bool pose_graph = cli.pose_graph.value_or(config.pose_graph.enabled);
+    bool semantic = cli.semantic.value_or(config.semantic.enabled);
     const double scale = cli.scale.value_or(config.video.display_scale);
     const int max_frames = cli.max_frames.value_or(config.video.max_frames);
 
@@ -499,8 +535,22 @@ int main(int argc, char** argv) {
     if (cli.pose_graph_convergence) {
       config.pose_graph.convergence_threshold = *cli.pose_graph_convergence;
     }
+    if (cli.semantic_model) {
+      config.semantic.model_path = *cli.semantic_model;
+    }
+    if (cli.semantic_labels) {
+      config.semantic.labels_path = *cli.semantic_labels;
+    }
+    if (cli.semantic_interval) {
+      config.semantic.inference_interval = *cli.semantic_interval;
+    }
+    if (cli.draw_semantic) {
+      config.semantic.draw_semantic = true;
+      semantic = true;
+    }
 
     // --pose-graph implies --loop; --map/--loop imply --vo; --vo implies features.
+    // --semantic is independent of VO.
     if (pose_graph) {
       if (cli.loop && !*cli.loop) {
         throw rtslam::PoseGraphError(
@@ -535,11 +585,13 @@ int main(int argc, char** argv) {
     config.mapping.enabled = mapping;
     config.loop.enabled = loop;
     config.pose_graph.enabled = pose_graph;
+    config.semantic.enabled = semantic;
     config.features.validate();
     config.vo.validate();
     config.mapping.validate();
     config.loop.validate();
     config.pose_graph.validate();
+    config.semantic.validate();
 
     if (undistort && !cli.config_path) {
       throw rtslam::CalibrationError(
@@ -584,7 +636,8 @@ int main(int argc, char** argv) {
     const double container_fps = source.metadata().fps;
     rtslam::VideoPipeline pipeline(std::move(source));
 
-    // Order: undistort → features → vo → mapping → loop → pose_graph → display.
+    // Order: undistort → features → vo → mapping → loop → pose_graph →
+    // semantic → display.
     if (undistort) {
       pipeline.add_stage(
           std::make_shared<rtslam::UndistortStage>(config.camera));
@@ -645,6 +698,15 @@ int main(int argc, char** argv) {
                    "(corrects keyframe poses; no full BA).\n";
     }
 
+    std::shared_ptr<rtslam::SemanticStage> semantic_stage;
+    if (semantic) {
+      semantic_stage =
+          std::make_shared<rtslam::SemanticStage>(config.semantic);
+      pipeline.add_stage(semantic_stage);
+      std::cout << "Semantic segmentation enabled "
+                   "(OpenCV DNN / ONNX; 2D only).\n";
+    }
+
     std::shared_ptr<rtslam::DisplayStage> display_stage;
     if (display) {
       rtslam::DisplayStage::Options options;
@@ -703,6 +765,12 @@ int main(int argc, char** argv) {
     return EXIT_FAILURE;
   } catch (const rtslam::PoseGraphError& e) {
     std::cerr << "Pose-graph error: " << e.what() << '\n';
+    return EXIT_FAILURE;
+  } catch (const rtslam::SemanticConfigError& e) {
+    std::cerr << "Semantic configuration error: " << e.what() << '\n';
+    return EXIT_FAILURE;
+  } catch (const rtslam::SemanticError& e) {
+    std::cerr << "Semantic error: " << e.what() << '\n';
     return EXIT_FAILURE;
   } catch (const rtslam::CalibrationError& e) {
     std::cerr << "Calibration error: " << e.what() << '\n';

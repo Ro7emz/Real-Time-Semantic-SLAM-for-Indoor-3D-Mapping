@@ -50,6 +50,10 @@ outputs/logs/*
 !**/.gitkeep
 
 # Model weights
+models/semantic/**
+!models/semantic/.gitkeep
+!models/semantic/README.md
+!models/semantic/*.txt
 *.pt
 *.pth
 *.onnx
