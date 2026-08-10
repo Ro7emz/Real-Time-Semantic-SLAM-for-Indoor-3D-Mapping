@@ -3,6 +3,7 @@
 #include <cstdint>
 #include <filesystem>
 #include <string>
+#include <unordered_map>
 
 #include <opencv2/core.hpp>
 
@@ -19,10 +20,16 @@ struct MappingRunStats {
   std::int64_t points_added = 0;
   std::int64_t points_rejected = 0;
   std::int64_t keyframes_used = 0;
+  /// Stage 6 landmark tracking.
+  std::int64_t landmarks_reused = 0;
+  std::int64_t landmarks_created = 0;
+  std::int64_t observations_added = 0;
+  std::int64_t associations_rejected = 0;
 };
 
-/// Triangulates Stage 3 correspondences using Stage 4 poses into a persistent
-/// SparseMap. Requires VO upstream. Does not re-detect or re-match features.
+/// Triangulates new landmarks and tracks existing ones across Stage 3
+/// correspondences using Stage 4 poses. Requires VO upstream. Does not
+/// re-detect or re-match features.
 class MappingStage final : public FrameProcessor {
  public:
   MappingStage(MappingConfig config, CameraConfig camera);
@@ -52,6 +59,8 @@ class MappingStage final : public FrameProcessor {
   bool have_prev_pose_ = false;
   std::int64_t prev_pose_index_ = -1;
   CameraPose prev_pose_;
+  /// Keypoint index in the previous accepted frame → MapPoint id.
+  std::unordered_map<int, std::int64_t> prev_kp_to_mp_;
   std::filesystem::path map_path_;
 };
 

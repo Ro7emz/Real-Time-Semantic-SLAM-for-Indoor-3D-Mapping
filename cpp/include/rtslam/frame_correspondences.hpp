@@ -28,6 +28,11 @@ struct FrameCorrespondences {
   std::vector<cv::Point2f> points_curr;
   std::vector<float> match_distances;
 
+  /// Keypoint indices in the previous / current frame feature sets (same length
+  /// as points_*). Required for Stage 6 landmark association across frames.
+  std::vector<int> indices_prev;
+  std::vector<int> indices_curr;
+
   /// Same length as points_* when F-RANSAC was applied; empty otherwise.
   std::vector<char> f_inlier_mask;
   bool f_ransac_applied = false;

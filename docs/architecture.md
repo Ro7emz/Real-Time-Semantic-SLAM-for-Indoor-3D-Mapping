@@ -20,8 +20,8 @@ logic lives in the library.
 | `CameraPose` / `RelativePose` | `rtslam/pose.hpp` | Camera-to-world pose; OpenCV `T_curr_prev` relative motion. |
 | `RelativePoseEstimator` | `rtslam/visual_odometry.hpp` | `findEssentialMat` + `recoverPose` with motion checks. |
 | `VisualOdometryStage` | `rtslam/visual_odometry_stage.hpp` | Tracking state, unit-step accumulation, CSV export, overlay; publishes `FramePoseInfo`. |
-| `MapPoint` / `SparseMap` | `rtslam/sparse_map.hpp` | Persistent triangulated landmarks; PLY/CSV export. |
-| `MappingStage` | `rtslam/mapping_stage.hpp` | Triangulates Stage 3 matches with Stage 4 poses. |
+| `MapPoint` / `SparseMap` | `rtslam/sparse_map.hpp` | Persistent landmarks with multi-frame observations; PLY/CSV export. |
+| `MappingStage` | `rtslam/mapping_stage.hpp` | Triangulates new landmarks; tracks/reuses existing ones via Stage 3 indices. |
 | `VideoPipeline` | `rtslam/video_pipeline.hpp` | Drives source and stages, collects `PipelineStats`. |
 | `PipelineConfig` | `rtslam/pipeline_config.hpp` | Camera, video, features, VO, and mapping settings. |
 | `ChessboardSpec` / `CalibrationCollector` / `CameraCalibrator` | `rtslam/camera_calibration.hpp` | Board geometry, diverse view collection, `calibrateCamera`. |
@@ -131,21 +131,25 @@ are rejected. Translation is never fabricated when geometry is unreliable.
 VO requires `--config` (calibrated) and `--undistort`, and implies feature
 matching. It is disabled by default.
 
-## Sparse mapping flow (Stage 5)
+## Sparse mapping flow (Stages 5–6)
 
 ```
-FrameCorrespondences + FramePoseInfo (from VO) + K
+FrameCorrespondences (+ keypoint indices) + FramePoseInfo + K
         │
         ▼
-triangulatePoints (camera-to-world → P = K[R_cw|t_cw])
-   finite / cheirality / parallax / reprojection checks
+For each inlier match:
+   prev_feature already → MapPoint ?
+        │ yes                         │ no
+        ▼                             ▼
+   add observation              triangulatePoints + validate
+   (reuse landmark)             create MapPoint + 2 observations
         │
         ▼
-SparseMap (persistent MapPoints) → PLY / CSV export
+SparseMap (persistent, multi-observation landmarks) → PLY / CSV
 ```
 
 Mapping does not re-run ORB or matching. Coordinates share Stage 4's unit-step
-diagnostic scale. There is no bundle adjustment yet.
+diagnostic scale. There is no bundle adjustment or loop closure yet.
 
 ## Error handling
 
@@ -161,7 +165,8 @@ type and map failures to a message and a non-zero exit code.
 2. Add the source file to `rtslam_core` in `cpp/CMakeLists.txt`.
 3. Construct it in an application and call `pipeline.add_stage(...)`.
 
-Next planned stage: SLAM and loop closure (Stage 6).
+Next planned stage: object detection bridge / semantic mapping (Stage 7+),
+with loop closure and BA deferred until the end-to-end pipeline exists.
 
 ## Configuration
 

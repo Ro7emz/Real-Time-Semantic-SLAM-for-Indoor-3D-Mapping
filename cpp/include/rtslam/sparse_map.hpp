@@ -4,6 +4,7 @@
 #include <cstddef>
 #include <filesystem>
 #include <string>
+#include <unordered_map>
 #include <vector>
 
 #include <opencv2/core.hpp>
@@ -13,6 +14,13 @@
 #include "rtslam/pose.hpp"
 
 namespace rtslam {
+
+/// One 2D observation of a MapPoint in a specific frame.
+struct MapObservation {
+  std::int64_t frame_index = -1;
+  int feature_index = -1;
+  cv::Point2f uv{0.f, 0.f};
+};
 
 /// One landmark in the sparse map.
 ///
@@ -26,6 +34,7 @@ struct MapPoint {
   std::int64_t first_frame = -1;
   std::int64_t last_frame = -1;
   double mean_reproj_error_px = 0.0;
+  std::vector<MapObservation> observations;
 };
 
 struct TriangulationResult {
@@ -38,7 +47,16 @@ struct TriangulationResult {
   double depth_curr = 0.0;
 };
 
-/// Persistent sparse map of triangulated points.
+/// Counters for one landmark-update pass (Stage 6).
+struct LandmarkUpdateStats {
+  std::size_t landmarks_reused = 0;
+  std::size_t landmarks_created = 0;
+  std::size_t observations_added = 0;
+  std::size_t associations_rejected = 0;
+  std::size_t triangulations_rejected = 0;
+};
+
+/// Persistent sparse map of triangulated / tracked landmarks.
 class SparseMap {
  public:
   [[nodiscard]] const std::vector<MapPoint>& points() const noexcept {
@@ -49,9 +67,26 @@ class SparseMap {
 
   [[nodiscard]] std::size_t valid_count() const noexcept;
 
-  /// Appends a validated point; returns its id.
+  [[nodiscard]] MapPoint* find(std::int64_t id);
+  [[nodiscard]] const MapPoint* find(std::int64_t id) const;
+
+  /// Appends a validated point with two seed observations; returns its id.
+  std::int64_t add_point(const cv::Point3d& position, std::int64_t frame_a,
+                         int feature_a, const cv::Point2f& uv_a,
+                         std::int64_t frame_b, int feature_b,
+                         const cv::Point2f& uv_b, double reproj_error_px);
+
+  /// Stage 5-compatible helper (feature indices unknown → -1).
   std::int64_t add_point(const cv::Point3d& position, std::int64_t frame_a,
                          std::int64_t frame_b, double reproj_error_px);
+
+  /// Adds an observation to an existing landmark. Rejects invalid / duplicate
+  /// (same frame_index + feature_index). Returns false on rejection.
+  bool add_observation(std::int64_t id, std::int64_t frame_index,
+                       int feature_index, const cv::Point2f& uv,
+                       double reproj_error_px = 0.0);
+
+  void invalidate(std::int64_t id);
 
   void clear();
 
@@ -72,12 +107,23 @@ class SparseMap {
     double min_parallax_deg, double max_reproj_error_px, double min_depth,
     double max_depth);
 
-/// Triangulates Stage 3 correspondences between two posed frames.
-/// Prefers F-RANSAC inliers when the mask is present.
+/// Stage 5 helper: triangulate every inlier into a new MapPoint (no tracking).
 [[nodiscard]] std::size_t triangulate_correspondences(
     const FrameCorrespondences& corr, const CameraPose& pose_prev,
     const CameraPose& pose_curr, const cv::Mat& K,
     const MappingConfig& config, SparseMap& map);
+
+/// Stage 6: propagate existing landmarks via Stage 3 matches; triangulate only
+/// when the previous feature has no valid MapPoint association.
+///
+/// @param prev_kp_to_mp keypoint index in the previous frame → MapPoint id
+/// @param out_curr_kp_to_mp filled with associations for the current frame
+[[nodiscard]] LandmarkUpdateStats update_landmarks_from_correspondences(
+    const FrameCorrespondences& corr, const CameraPose& pose_prev,
+    const CameraPose& pose_curr, const cv::Mat& K,
+    const MappingConfig& config, SparseMap& map,
+    const std::unordered_map<int, std::int64_t>& prev_kp_to_mp,
+    std::unordered_map<int, std::int64_t>& out_curr_kp_to_mp);
 
 /// Writes an ASCII PLY point cloud (x y z only). Units match VO diagnostic
 /// scale — header comment states they are not metres.

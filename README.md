@@ -8,10 +8,9 @@ objects, and places those objects into the map.
 C++ handles the classical computer vision and SLAM core, where per-frame latency
 matters. Python handles deep learning, experimentation and evaluation.
 
-**Status: stage 5 of 9.** Video pipeline, camera calibration / undistortion,
-ORB feature matching, calibrated monocular visual odometry (unit-step /
-direction-only diagnostic trajectory), and sparse 3D mapping are implemented.
-Loop closure and object detection are not implemented yet — see
+**Status: stage 6 of 9.** Video pipeline through sparse mapping with
+multi-frame landmark tracking are implemented. Loop closure, bundle
+adjustment and object detection are not implemented yet — see
 [docs/ROADMAP.md](docs/ROADMAP.md).
 
 Stage 2 was verified with synthetic tests and with one real phone-camera
@@ -399,25 +398,29 @@ ctest --test-dir build --output-on-failure
 
 Stage 4 tests use synthetic cameras and projected 3D points only.
 
-## Sparse 3D mapping (stage 5)
+## Sparse 3D mapping (stages 5–6)
 
 Stage 5 triangulates Stage 3 correspondences using Stage 4 camera-to-world
-poses into a **persistent sparse map**. It does not re-detect or re-match
-features. There is still **no bundle adjustment**, no landmark fusion across
-non-adjacent keyframes, and no loop closure.
+poses into a **persistent sparse map**. Stage 6 adds **landmark tracking**:
+when a matched feature is already associated with a `MapPoint`, that landmark
+is reused and a new observation is recorded instead of triangulating a
+duplicate.
+
+There is still **no bundle adjustment**, no loop closure, and no pose-graph
+optimisation.
 
 Map coordinates inherit Stage 4's **unit-step / direction-only diagnostic
 scale** — they are **not metres**.
 
 ### Concepts
 
-- A `MapPoint` stores an ID, 3D position, observation count, and validity.
-- Triangulation uses `cv::triangulatePoints` with projection matrices built
-  from the existing camera-to-world convention (`P = K [R_cw | t_cw]`).
-- Basic checks: finite coordinates, positive depth in both views, minimum
-  parallax, maximum mean reprojection error.
-- By default triangulation runs when VO marks a **keyframe** and the previous
-  accepted pose aligns with Stage 3's consecutive correspondence pair.
+- A `MapPoint` stores an ID, 3D position, observation list/count, and validity.
+- Stage 3 correspondence keypoint indices propagate associations:
+  `prev_feature → MapPoint → curr_feature`.
+- New landmarks are triangulated only when no valid prior association exists.
+- Basic checks on new points: finite coordinates, positive depth, minimum
+  parallax, maximum reprojection error. Tracked observations may also be
+  rejected on large reprojection error or duplicates.
 
 ### Run
 
@@ -429,6 +432,7 @@ scale** — they are **not metres**.
 ```
 
 Exports ASCII PLY (and optional CSV) under `outputs/maps/` (gitignored).
+Console summary reports landmarks created vs reused and observations added.
 
 ### Tests
 
@@ -436,6 +440,7 @@ Exports ASCII PLY (and optional CSV) under `outputs/maps/` (gitignored).
 .\scripts\build_cpp.ps1
 ctest --test-dir build --output-on-failure
 .\build\bin\stage5_tests.exe
+.\build\bin\stage6_tests.exe
 ```
 
 ## Configuration
@@ -452,7 +457,7 @@ intrinsics are not printed to the console.
 
 ## Python environment
 
-Not needed for stages 1–5. When the deep learning stages start:
+Not needed for stages 1–6. When the deep learning stages start:
 
 ```bash
 python -m venv .venv
@@ -468,7 +473,7 @@ pip install -r python/requirements.txt
 3. **Feature extraction and matching** — ORB keypoints, robust matching.
 4. **Visual Odometry** — calibrated relative pose, unit-step diagnostic path.
 5. **Sparse 3D mapping** — triangulated map points, PLY/CSV export.
-6. **SLAM and loop closure** — place recognition, pose graph optimisation.
+6. **Landmark tracking** — multi-frame observations on the same MapPoint.
 7. **Python object detection and tracking** — indoor objects with stable IDs.
 8. **Semantic 3D mapping** — objects fused into the map with class labels.
 9. **Performance optimization** — profiling, parallelism, real-time targets.

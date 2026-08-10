@@ -37,6 +37,8 @@ void publish_correspondences(Frame& frame, const FrameFeatures& prev,
   corr.points_prev.reserve(matched.matches.size());
   corr.points_curr.reserve(matched.matches.size());
   corr.match_distances.reserve(matched.matches.size());
+  corr.indices_prev.reserve(matched.matches.size());
+  corr.indices_curr.reserve(matched.matches.size());
   if (matched.stats.ransac_ran &&
       matched.inlier_mask.size() == matched.matches.size()) {
     corr.f_inlier_mask.reserve(matched.matches.size());
@@ -53,6 +55,8 @@ void publish_correspondences(Frame& frame, const FrameFeatures& prev,
     corr.points_prev.push_back(prev.keypoints[static_cast<std::size_t>(m.trainIdx)].pt);
     corr.points_curr.push_back(curr.keypoints[static_cast<std::size_t>(m.queryIdx)].pt);
     corr.match_distances.push_back(m.distance);
+    corr.indices_prev.push_back(m.trainIdx);
+    corr.indices_curr.push_back(m.queryIdx);
     if (matched.stats.ransac_ran &&
         matched.inlier_mask.size() == matched.matches.size()) {
       corr.f_inlier_mask.push_back(matched.inlier_mask[i]);
@@ -61,6 +65,8 @@ void publish_correspondences(Frame& frame, const FrameFeatures& prev,
 
   corr.valid = !corr.points_prev.empty() &&
                corr.points_prev.size() == corr.points_curr.size() &&
+               corr.indices_prev.size() == corr.points_prev.size() &&
+               corr.indices_curr.size() == corr.points_curr.size() &&
                corr.prev_index >= 0 && corr.curr_index >= 0;
 }
 

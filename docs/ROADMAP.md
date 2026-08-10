@@ -66,17 +66,21 @@ This is visual odometry, not full SLAM (no landmarks, loops, or global BA).
 - Triangulation with finite / cheirality / parallax / reprojection checks.
 - ASCII PLY (+ optional CSV) export under `outputs/maps/` (gitignored).
 - Disabled by default; `--map` implies `--vo`.
-- No bundle adjustment, no multi-keyframe landmark fusion, no loop closure.
+- No bundle adjustment, no loop closure.
 
 Deliverables: `SparseMap`, `MappingStage`, Stage 5 tests.
 
-## Stage 6 — SLAM and loop closure
+## Stage 6 — Landmark tracking and map-point management (implemented)
 
-- Place recognition over a bag-of-words vocabulary built from ORB descriptors.
-- Loop candidate verification, pose graph construction and global optimisation.
-- Relocalisation after tracking loss, and drift measured before and after loop
-  closure.
-- Local bundle adjustment and multi-view landmark refinement.
+- Propagates feature→landmark associations across consecutive Stage 3 matches.
+- Reuses an existing `MapPoint` when the previous feature is already mapped;
+  records a new observation instead of triangulating a duplicate.
+- Creates a new landmark only when no valid association can be propagated.
+- Observation list on each `MapPoint`; duplicate (frame, feature) rejected.
+- Stats: landmarks created / reused, observations added, associations rejected.
+- Still no loop closure, bag-of-words, pose-graph, or bundle adjustment.
+
+Deliverables: extended `SparseMap` / `MappingStage`, Stage 6 tests.
 
 ## Stage 7 — Python object detection and tracking
 
@@ -93,9 +97,9 @@ Deliverables: `SparseMap`, `MappingStage`, Stage 5 tests.
   observations.
 - A semantic map combining geometry and object labels, exported for viewing.
 
-## Stage 9 — Performance optimization
+## Stage 9 — Performance optimization / SLAM refinement
 
-- Profiling of the full pipeline to find the real bottlenecks.
-- Parallelism between decoding, tracking and mapping; optional GPU paths.
-- Memory and accuracy trade-offs measured against the stage 1 and stage 4
-  baselines, targeting real-time operation on a laptop.
+- Place recognition, loop closure, and pose-graph optimisation (formerly
+  sketched as an earlier stage; deferred until the end-to-end pipeline exists).
+- Local bundle adjustment and multi-view landmark refinement.
+- Profiling, parallelism, optional GPU paths.

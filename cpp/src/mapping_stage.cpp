@@ -20,6 +20,7 @@ void MappingStage::on_start(const VideoMetadata& /*metadata*/) {
   have_prev_pose_ = false;
   prev_pose_index_ = -1;
   prev_pose_ = CameraPose::identity();
+  prev_kp_to_mp_.clear();
 
   if (!config_.map_output.empty()) {
     map_path_ = config_.map_output;
@@ -45,17 +46,16 @@ bool MappingStage::process(Frame& frame) {
         "Enable --vo with --map.");
   }
 
-  // Triangulate when we have a previous accepted pose and current accepted
-  // pose, Stage 3 correspondences linking them, and (optionally) a keyframe.
-  const bool want_tri =
+  const bool want_update =
       pose_info.pose_accepted && have_prev_pose_ &&
       (!config_.keyframes_only || pose_info.is_keyframe);
 
-  if (want_tri) {
+  if (want_update) {
     const FrameCorrespondences& corr = frame.correspondences;
     if (!corr.valid || corr.curr_index != frame.index ||
         corr.prev_index != prev_pose_index_) {
-      // Stale or missing correspondences — skip triangulation this frame.
+      // Stale correspondences — drop associations; cannot safely propagate.
+      prev_kp_to_mp_.clear();
     } else if (static_cast<int>(corr.size()) < config_.min_correspondences) {
       // Too few matches.
     } else {
@@ -64,35 +64,37 @@ bool MappingStage::process(Frame& frame) {
         ++totals_.keyframes_used;
       }
 
-      const std::size_t before = map_.size();
-      const std::size_t added = triangulate_correspondences(
-          corr, prev_pose_, pose_info.pose, K_, config_, map_);
-      totals_.points_added += static_cast<std::int64_t>(added);
+      std::unordered_map<int, std::int64_t> curr_kp_to_mp;
+      const LandmarkUpdateStats upd = update_landmarks_from_correspondences(
+          corr, prev_pose_, pose_info.pose, K_, config_, map_, prev_kp_to_mp_,
+          curr_kp_to_mp);
 
-      // Approximate rejects as attempted inliers minus added.
-      std::size_t attempted = 0;
-      const bool use_mask =
-          corr.f_ransac_applied &&
-          corr.f_inlier_mask.size() == corr.points_prev.size();
-      if (use_mask) {
-        for (char m : corr.f_inlier_mask) {
-          if (m) {
-            ++attempted;
-          }
-        }
-      } else {
-        attempted = corr.size();
-      }
-      if (attempted > added) {
-        totals_.points_rejected +=
-            static_cast<std::int64_t>(attempted - added);
-      }
-      (void)before;
+      totals_.landmarks_reused +=
+          static_cast<std::int64_t>(upd.landmarks_reused);
+      totals_.landmarks_created +=
+          static_cast<std::int64_t>(upd.landmarks_created);
+      totals_.observations_added +=
+          static_cast<std::int64_t>(upd.observations_added);
+      totals_.associations_rejected +=
+          static_cast<std::int64_t>(upd.associations_rejected);
+      totals_.points_added +=
+          static_cast<std::int64_t>(upd.landmarks_created);
+      totals_.points_rejected +=
+          static_cast<std::int64_t>(upd.triangulations_rejected);
+
+      prev_kp_to_mp_ = std::move(curr_kp_to_mp);
     }
   }
 
-  // Remember last accepted pose for the next consecutive triangulation.
+  // Remember last accepted pose for the next consecutive update.
   if (pose_info.pose_accepted && pose_info.pose.valid()) {
+    // If we skipped the landmark update (e.g. keyframes_only and not a KF),
+    // still advance pose memory but clear associations when the accepted
+    // frame is not consecutive to the previous association frame.
+    if (!want_update && have_prev_pose_ &&
+        frame.index != prev_pose_index_ + 1) {
+      prev_kp_to_mp_.clear();
+    }
     prev_pose_ = pose_info.pose;
     prev_pose_index_ = frame.index;
     have_prev_pose_ = true;
@@ -111,8 +113,9 @@ void MappingStage::draw_overlay(Frame& frame) const {
   }
   std::ostringstream banner;
   banner << "MAP pts=" << map_.valid_count()
-         << " added=" << totals_.points_added
-         << " (unit-step units, NOT m)";
+         << " new=" << totals_.landmarks_created
+         << " reuse=" << totals_.landmarks_reused
+         << " (unit-step, NOT m)";
   cv::putText(frame.image, banner.str(),
               cv::Point(10, std::max(24, frame.image.rows - 40)),
               cv::FONT_HERSHEY_SIMPLEX, 0.5, cv::Scalar(0, 200, 255), 1,
@@ -130,7 +133,9 @@ void MappingStage::print_stats(std::int64_t frame_index, bool force) const {
   }
   std::cout << "map[" << frame_index << "]"
             << " points=" << map_.valid_count()
-            << " added_total=" << totals_.points_added
+            << " new=" << totals_.landmarks_created
+            << " reuse=" << totals_.landmarks_reused
+            << " obs=" << totals_.observations_added
             << " attempts=" << totals_.triangulation_attempts << '\n';
 }
 
@@ -158,11 +163,19 @@ void MappingStage::on_finish() {
 
   std::cout << "\nSparse mapping summary\n"
             << "  frames                 : " << totals_.frames << '\n'
-            << "  triangulation attempts : " << totals_.triangulation_attempts
+            << "  update attempts        : " << totals_.triangulation_attempts
             << '\n'
             << "  keyframes used         : " << totals_.keyframes_used << '\n'
-            << "  points added           : " << totals_.points_added << '\n'
-            << "  points rejected        : " << totals_.points_rejected << '\n'
+            << "  landmarks created      : " << totals_.landmarks_created
+            << '\n'
+            << "  landmarks reused       : " << totals_.landmarks_reused
+            << '\n'
+            << "  observations added     : " << totals_.observations_added
+            << '\n'
+            << "  associations rejected  : " << totals_.associations_rejected
+            << '\n'
+            << "  triangulations rejected: " << totals_.points_rejected
+            << '\n'
             << "  map size (valid)       : " << map_.valid_count() << '\n';
 }
 

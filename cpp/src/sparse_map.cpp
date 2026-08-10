@@ -1,5 +1,6 @@
 #include "rtslam/sparse_map.hpp"
 
+#include <algorithm>
 #include <cmath>
 #include <fstream>
 #include <system_error>
@@ -69,19 +70,94 @@ std::size_t SparseMap::valid_count() const noexcept {
   return n;
 }
 
+MapPoint* SparseMap::find(std::int64_t id) {
+  for (MapPoint& p : points_) {
+    if (p.id == id) {
+      return &p;
+    }
+  }
+  return nullptr;
+}
+
+const MapPoint* SparseMap::find(std::int64_t id) const {
+  for (const MapPoint& p : points_) {
+    if (p.id == id) {
+      return &p;
+    }
+  }
+  return nullptr;
+}
+
 std::int64_t SparseMap::add_point(const cv::Point3d& position,
-                                  std::int64_t frame_a, std::int64_t frame_b,
+                                  std::int64_t frame_a, int feature_a,
+                                  const cv::Point2f& uv_a,
+                                  std::int64_t frame_b, int feature_b,
+                                  const cv::Point2f& uv_b,
                                   double reproj_error_px) {
   MapPoint mp;
   mp.id = next_id_++;
   mp.position = position;
-  mp.observation_count = 2;
   mp.valid = true;
   mp.first_frame = std::min(frame_a, frame_b);
   mp.last_frame = std::max(frame_a, frame_b);
   mp.mean_reproj_error_px = reproj_error_px;
-  points_.push_back(mp);
-  return mp.id;
+  mp.observations.push_back(
+      MapObservation{frame_a, feature_a, uv_a});
+  mp.observations.push_back(
+      MapObservation{frame_b, feature_b, uv_b});
+  mp.observation_count = static_cast<int>(mp.observations.size());
+  points_.push_back(std::move(mp));
+  return points_.back().id;
+}
+
+std::int64_t SparseMap::add_point(const cv::Point3d& position,
+                                  std::int64_t frame_a, std::int64_t frame_b,
+                                  double reproj_error_px) {
+  return add_point(position, frame_a, -1, cv::Point2f(), frame_b, -1,
+                   cv::Point2f(), reproj_error_px);
+}
+
+bool SparseMap::add_observation(std::int64_t id, std::int64_t frame_index,
+                                int feature_index, const cv::Point2f& uv,
+                                double reproj_error_px) {
+  MapPoint* mp = find(id);
+  if (mp == nullptr || !mp->valid) {
+    return false;
+  }
+  if (frame_index < 0) {
+    return false;
+  }
+  for (const MapObservation& obs : mp->observations) {
+    if (obs.frame_index == frame_index && obs.feature_index == feature_index &&
+        feature_index >= 0) {
+      return false;  // duplicate
+    }
+    if (feature_index < 0 && obs.frame_index == frame_index) {
+      return false;  // one anonymous observation per frame
+    }
+  }
+
+  mp->observations.push_back(
+      MapObservation{frame_index, feature_index, uv});
+  mp->observation_count = static_cast<int>(mp->observations.size());
+  if (mp->first_frame < 0 || frame_index < mp->first_frame) {
+    mp->first_frame = frame_index;
+  }
+  if (frame_index > mp->last_frame) {
+    mp->last_frame = frame_index;
+  }
+  if (reproj_error_px > 0.0 && mp->observation_count > 0) {
+    const double n = static_cast<double>(mp->observation_count);
+    mp->mean_reproj_error_px =
+        ((n - 1.0) * mp->mean_reproj_error_px + reproj_error_px) / n;
+  }
+  return true;
+}
+
+void SparseMap::invalidate(std::int64_t id) {
+  if (MapPoint* mp = find(id)) {
+    mp->valid = false;
+  }
 }
 
 void SparseMap::clear() {
@@ -214,6 +290,96 @@ std::size_t triangulate_correspondences(const FrameCorrespondences& corr,
     ++added;
   }
   return added;
+}
+
+LandmarkUpdateStats update_landmarks_from_correspondences(
+    const FrameCorrespondences& corr, const CameraPose& pose_prev,
+    const CameraPose& pose_curr, const cv::Mat& K,
+    const MappingConfig& config, SparseMap& map,
+    const std::unordered_map<int, std::int64_t>& prev_kp_to_mp,
+    std::unordered_map<int, std::int64_t>& out_curr_kp_to_mp) {
+  LandmarkUpdateStats stats;
+  out_curr_kp_to_mp.clear();
+
+  if (!corr.valid || corr.points_prev.size() != corr.points_curr.size()) {
+    return stats;
+  }
+
+  const bool have_indices =
+      corr.indices_prev.size() == corr.points_prev.size() &&
+      corr.indices_curr.size() == corr.points_curr.size();
+
+  const bool use_mask =
+      corr.f_ransac_applied &&
+      corr.f_inlier_mask.size() == corr.points_prev.size();
+
+  for (std::size_t i = 0; i < corr.points_prev.size(); ++i) {
+    if (use_mask && corr.f_inlier_mask[i] == 0) {
+      continue;
+    }
+
+    const int prev_feat = have_indices ? corr.indices_prev[i] : -1;
+    const int curr_feat = have_indices ? corr.indices_curr[i] : -1;
+
+    // Propagate existing landmark if the previous feature is already mapped.
+    if (have_indices && prev_feat >= 0) {
+      const auto it = prev_kp_to_mp.find(prev_feat);
+      if (it != prev_kp_to_mp.end()) {
+        const MapPoint* existing = map.find(it->second);
+        if (existing != nullptr && existing->valid) {
+          double reproj = 0.0;
+          bool reject = false;
+          if (pose_curr.valid() && !K.empty()) {
+            const cv::Point2d proj =
+                project_point(existing->position, pose_curr, K);
+            reproj = std::hypot(proj.x - corr.points_curr[i].x,
+                                proj.y - corr.points_curr[i].y);
+            if (reproj > config.max_reproj_error_px * 2.0) {
+              reject = true;
+            }
+          }
+
+          if (!reject &&
+              map.add_observation(it->second, corr.curr_index, curr_feat,
+                                  corr.points_curr[i], reproj)) {
+            ++stats.landmarks_reused;
+            ++stats.observations_added;
+            if (curr_feat >= 0) {
+              out_curr_kp_to_mp[curr_feat] = it->second;
+            }
+            continue;
+          }
+          ++stats.associations_rejected;
+          // Fall through to triangulation when observation could not be
+          // attached (duplicate / bad reproj).
+        } else {
+          ++stats.associations_rejected;
+          // Stale id — fall through and create a new landmark.
+        }
+      }
+    }
+
+    // No usable existing association — triangulate a new landmark.
+    const TriangulationResult tri = triangulate_and_validate(
+        corr.points_prev[i], corr.points_curr[i], pose_prev, pose_curr, K,
+        config.min_parallax_deg, config.max_reproj_error_px, config.min_depth,
+        config.max_depth);
+    if (!tri.accepted) {
+      ++stats.triangulations_rejected;
+      continue;
+    }
+
+    const std::int64_t id = map.add_point(
+        tri.point_world, corr.prev_index, prev_feat, corr.points_prev[i],
+        corr.curr_index, curr_feat, corr.points_curr[i], tri.reproj_error_px);
+    ++stats.landmarks_created;
+    stats.observations_added += 2;
+    if (curr_feat >= 0) {
+      out_curr_kp_to_mp[curr_feat] = id;
+    }
+  }
+
+  return stats;
 }
 
 void write_map_ply(const std::filesystem::path& path, const SparseMap& map) {
