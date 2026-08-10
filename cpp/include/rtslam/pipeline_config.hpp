@@ -210,12 +210,56 @@ struct VisualOdometryConfig {
   void validate() const;
 };
 
+/// Thrown when sparse-mapping settings are invalid.
+class MappingConfigError : public std::runtime_error {
+ public:
+  explicit MappingConfigError(const std::string& message)
+      : std::runtime_error(message) {}
+};
+
+/// Thrown by mapping stages when runtime preconditions fail.
+class MappingError : public std::runtime_error {
+ public:
+  explicit MappingError(const std::string& message)
+      : std::runtime_error(message) {}
+};
+
+/// Sparse 3D mapping settings. Disabled by default. Requires VO (and therefore
+/// features, calibration, and undistort). Map coordinates inherit Stage 4's
+/// unit-step diagnostic scale — not metres.
+struct MappingConfig {
+  bool enabled = false;
+
+  /// Triangulate only when the current frame is marked a VO keyframe.
+  bool keyframes_only = true;
+
+  /// Minimum Stage 3 correspondences before attempting triangulation.
+  int min_correspondences = 8;
+
+  double min_parallax_deg = 0.5;
+  double max_reproj_error_px = 3.0;
+  double min_depth = 0.05;
+  double max_depth = 100.0;
+
+  /// Empty → outputs/maps/sparse_map.ply when mapping is enabled.
+  std::string map_output;
+
+  /// Also write a CSV alongside the PLY (same stem, .csv).
+  bool write_csv = true;
+
+  bool draw_map = false;
+  int stats_interval = 30;
+
+  void validate() const;
+};
+
 /// Root configuration object. Defaults are usable without any file on disk.
 struct PipelineConfig {
   CameraConfig camera;
   VideoConfig video;
   FeatureConfig features;
   VisualOdometryConfig vo;
+  MappingConfig mapping;
 
   /// Reads a configuration file in OpenCV FileStorage format (YAML or XML).
   /// Missing keys keep their default value.

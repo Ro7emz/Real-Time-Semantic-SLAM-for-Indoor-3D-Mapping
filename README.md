@@ -8,10 +8,10 @@ objects, and places those objects into the map.
 C++ handles the classical computer vision and SLAM core, where per-frame latency
 matters. Python handles deep learning, experimentation and evaluation.
 
-**Status: stage 4 of 9.** Video pipeline, camera calibration / undistortion,
-ORB feature matching, and calibrated monocular visual odometry (unit-step /
-direction-only diagnostic trajectory) are implemented. Sparse mapping, loop
-closure and object detection are not implemented yet — see
+**Status: stage 5 of 9.** Video pipeline, camera calibration / undistortion,
+ORB feature matching, calibrated monocular visual odometry (unit-step /
+direction-only diagnostic trajectory), and sparse 3D mapping are implemented.
+Loop closure and object detection are not implemented yet — see
 [docs/ROADMAP.md](docs/ROADMAP.md).
 
 Stage 2 was verified with synthetic tests and with one real phone-camera
@@ -154,6 +154,9 @@ Options:
 | `--undistort` | Undistort with calibration from `--config` (off by default). |
 | `--features` | Enable ORB detection and inter-frame matching (off by default). |
 | `--vo` | Enable calibrated monocular VO (implies `--features`; requires `--config` and `--undistort`). |
+| `--map` | Enable sparse 3D mapping (implies `--vo`). |
+| `--map-output <path>` | PLY path for the sparse map (mapping only). |
+| `--draw-map` | Overlay map point count (implies `--map`). |
 | `--trajectory-output <path>` | CSV path for the diagnostic trajectory (VO only). |
 | `--draw-trajectory` | Overlay top-down unit-step X–Z path (implies `--vo`). |
 | `-h`, `--help` | Show usage. |
@@ -396,6 +399,45 @@ ctest --test-dir build --output-on-failure
 
 Stage 4 tests use synthetic cameras and projected 3D points only.
 
+## Sparse 3D mapping (stage 5)
+
+Stage 5 triangulates Stage 3 correspondences using Stage 4 camera-to-world
+poses into a **persistent sparse map**. It does not re-detect or re-match
+features. There is still **no bundle adjustment**, no landmark fusion across
+non-adjacent keyframes, and no loop closure.
+
+Map coordinates inherit Stage 4's **unit-step / direction-only diagnostic
+scale** — they are **not metres**.
+
+### Concepts
+
+- A `MapPoint` stores an ID, 3D position, observation count, and validity.
+- Triangulation uses `cv::triangulatePoints` with projection matrices built
+  from the existing camera-to-world convention (`P = K [R_cw | t_cw]`).
+- Basic checks: finite coordinates, positive depth in both views, minimum
+  parallax, maximum mean reprojection error.
+- By default triangulation runs when VO marks a **keyframe** and the previous
+  accepted pose aligns with Stage 3's consecutive correspondence pair.
+
+### Run
+
+```powershell
+.\build\bin\video_pipeline.exe data\raw\synthetic_walk.mp4 `
+    --config config\camera_calib.yaml --undistort `
+    --vo --map --display --max-frames 300 `
+    --map-output outputs\maps\sparse_map.ply
+```
+
+Exports ASCII PLY (and optional CSV) under `outputs/maps/` (gitignored).
+
+### Tests
+
+```powershell
+.\scripts\build_cpp.ps1
+ctest --test-dir build --output-on-failure
+.\build\bin\stage5_tests.exe
+```
+
 ## Configuration
 
 `config/default.yaml` is a documented sample. Its `camera` intrinsics stay at
@@ -403,13 +445,14 @@ zero — do not invent fake values there. Run `camera_calibration` and point
 `--config` at the generated file (for example `config/camera_calib.yaml`, which
 is a local artifact). The `video` section controls display and undistort; the
 `features` section controls ORB matching; the `vo` section controls visual
-odometry (all off by default). Command line flags override file values. Copy
-machine-specific settings to `config/local.yaml` (git-ignored). Loaded
-calibration numerical intrinsics are not printed to the console.
+odometry; the `mapping` section controls sparse triangulation (all off by
+default). Command line flags override file values. Copy machine-specific
+settings to `config/local.yaml` (git-ignored). Loaded calibration numerical
+intrinsics are not printed to the console.
 
 ## Python environment
 
-Not needed for stages 1–4. When the deep learning stages start:
+Not needed for stages 1–5. When the deep learning stages start:
 
 ```bash
 python -m venv .venv
@@ -424,7 +467,7 @@ pip install -r python/requirements.txt
 2. **Camera calibration** — intrinsics, distortion, undistortion stage.
 3. **Feature extraction and matching** — ORB keypoints, robust matching.
 4. **Visual Odometry** — calibrated relative pose, unit-step diagnostic path.
-5. **Sparse 3D mapping** — triangulated map points, local bundle adjustment.
+5. **Sparse 3D mapping** — triangulated map points, PLY/CSV export.
 6. **SLAM and loop closure** — place recognition, pose graph optimisation.
 7. **Python object detection and tracking** — indoor objects with stable IDs.
 8. **Semantic 3D mapping** — objects fused into the map with class labels.

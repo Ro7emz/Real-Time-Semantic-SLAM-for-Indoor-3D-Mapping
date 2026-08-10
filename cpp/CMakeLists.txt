@@ -44,6 +44,8 @@ add_library(rtslam_core STATIC
     src/feature_match_stage.cpp
     src/visual_odometry.cpp
     src/visual_odometry_stage.cpp
+    src/sparse_map.cpp
+    src/mapping_stage.cpp
 )
 
 target_include_directories(rtslam_core
@@ -88,4 +90,9 @@ if(RTSLAM_BUILD_TESTS)
     target_link_libraries(stage4_tests PRIVATE rtslam_core)
     target_compile_options(stage4_tests PRIVATE ${RTSLAM_WARNING_FLAGS})
     add_test(NAME stage4_tests COMMAND stage4_tests)
+
+    add_executable(stage5_tests tests/stage5_tests.cpp)
+    target_link_libraries(stage5_tests PRIVATE rtslam_core)
+    target_compile_options(stage5_tests PRIVATE ${RTSLAM_WARNING_FLAGS})
+    add_test(NAME stage5_tests COMMAND stage5_tests)
 endif()

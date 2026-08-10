@@ -49,7 +49,7 @@ class VisualOdometryStage final : public FrameProcessor {
   void accept_pose(Frame& frame, const RelativePoseResult& estimate);
   void maybe_make_keyframe(const RelativePoseResult& estimate,
                            std::int64_t frame_index);
-  void append_sample(const Frame& frame, bool accepted, bool is_keyframe,
+  void append_sample(Frame& frame, bool accepted, bool is_keyframe,
                      const RelativePoseResult& estimate,
                      const std::string& note);
   void draw_overlay(Frame& frame, bool accepted) const;

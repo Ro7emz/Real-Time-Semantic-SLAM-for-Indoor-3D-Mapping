@@ -95,3 +95,22 @@ vo:
    # Empty uses outputs/trajectories/vo_trajectory.csv when VO runs.
    trajectory_output: ""
    stats_interval: 30
+
+mapping:
+   # Sparse 3D triangulation into a persistent map. Default off.
+   # Requires --vo (and therefore --config + --undistort + features).
+   # Map coordinates inherit Stage 4 unit-step diagnostic units — NOT metres.
+   # Overridden by --map / --no-map.
+   enabled: 0
+   # Triangulate only when VO marks the current frame as a keyframe.
+   keyframes_only: 1
+   min_correspondences: 8
+   min_parallax_deg: 0.5
+   max_reproj_error_px: 3.0
+   min_depth: 0.05
+   max_depth: 100.0
+   # Empty uses outputs/maps/sparse_map.ply when mapping runs.
+   map_output: ""
+   write_csv: 1
+   draw_map: 0
+   stats_interval: 30

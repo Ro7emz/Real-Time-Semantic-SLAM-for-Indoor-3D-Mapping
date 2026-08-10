@@ -1,0 +1,291 @@
+#include "rtslam/sparse_map.hpp"
+
+#include <cmath>
+#include <fstream>
+#include <system_error>
+
+#include <opencv2/calib3d.hpp>
+
+namespace rtslam {
+namespace {
+
+bool is_finite_point(const cv::Point3d& p) {
+  return std::isfinite(p.x) && std::isfinite(p.y) && std::isfinite(p.z);
+}
+
+cv::Point2d project_point(const cv::Point3d& Xw, const CameraPose& pose,
+                          const cv::Mat& K) {
+  const cv::Mat R_cw = pose.R_world_camera.t();
+  const cv::Mat t_cw = -R_cw * pose.t_world_camera;
+  const cv::Mat X =
+      (cv::Mat_<double>(3, 1) << Xw.x, Xw.y, Xw.z);
+  const cv::Mat Xc = R_cw * X + t_cw;
+  const double z = Xc.at<double>(2, 0);
+  if (!(z > 1e-9)) {
+    return {1e9, 1e9};
+  }
+  const double u =
+      K.at<double>(0, 0) * Xc.at<double>(0, 0) / z + K.at<double>(0, 2);
+  const double v =
+      K.at<double>(1, 1) * Xc.at<double>(1, 0) / z + K.at<double>(1, 2);
+  return {u, v};
+}
+
+double ray_parallax_deg(const cv::Point3d& Xw, const CameraPose& pose_a,
+                        const CameraPose& pose_b) {
+  const cv::Point3d ca(pose_a.t_world_camera.at<double>(0, 0),
+                       pose_a.t_world_camera.at<double>(1, 0),
+                       pose_a.t_world_camera.at<double>(2, 0));
+  const cv::Point3d cb(pose_b.t_world_camera.at<double>(0, 0),
+                       pose_b.t_world_camera.at<double>(1, 0),
+                       pose_b.t_world_camera.at<double>(2, 0));
+  cv::Point3d va = Xw - ca;
+  cv::Point3d vb = Xw - cb;
+  const double na = std::sqrt(va.x * va.x + va.y * va.y + va.z * va.z);
+  const double nb = std::sqrt(vb.x * vb.x + vb.y * vb.y + vb.z * vb.z);
+  if (na < 1e-12 || nb < 1e-12) {
+    return 0.0;
+  }
+  va.x /= na;
+  va.y /= na;
+  va.z /= na;
+  vb.x /= nb;
+  vb.y /= nb;
+  vb.z /= nb;
+  const double dot =
+      std::max(-1.0, std::min(1.0, va.x * vb.x + va.y * vb.y + va.z * vb.z));
+  return std::acos(dot) * 180.0 / CV_PI;
+}
+
+}  // namespace
+
+std::size_t SparseMap::valid_count() const noexcept {
+  std::size_t n = 0;
+  for (const MapPoint& p : points_) {
+    if (p.valid) {
+      ++n;
+    }
+  }
+  return n;
+}
+
+std::int64_t SparseMap::add_point(const cv::Point3d& position,
+                                  std::int64_t frame_a, std::int64_t frame_b,
+                                  double reproj_error_px) {
+  MapPoint mp;
+  mp.id = next_id_++;
+  mp.position = position;
+  mp.observation_count = 2;
+  mp.valid = true;
+  mp.first_frame = std::min(frame_a, frame_b);
+  mp.last_frame = std::max(frame_a, frame_b);
+  mp.mean_reproj_error_px = reproj_error_px;
+  points_.push_back(mp);
+  return mp.id;
+}
+
+void SparseMap::clear() {
+  points_.clear();
+  next_id_ = 0;
+}
+
+cv::Mat projection_matrix(const CameraPose& world_from_camera,
+                          const cv::Mat& K) {
+  const cv::Mat R_cw = world_from_camera.R_world_camera.t();
+  const cv::Mat t_cw = -R_cw * world_from_camera.t_world_camera;
+  cv::Mat Rt(3, 4, CV_64F);
+  R_cw.copyTo(Rt(cv::Rect(0, 0, 3, 3)));
+  t_cw.copyTo(Rt(cv::Rect(3, 0, 1, 3)));
+  return K * Rt;
+}
+
+TriangulationResult triangulate_and_validate(
+    const cv::Point2f& uv_prev, const cv::Point2f& uv_curr,
+    const CameraPose& pose_prev, const CameraPose& pose_curr, const cv::Mat& K,
+    double min_parallax_deg, double max_reproj_error_px, double min_depth,
+    double max_depth) {
+  TriangulationResult result;
+
+  if (!pose_prev.valid() || !pose_curr.valid() || K.empty()) {
+    result.reject_reason = "invalid pose or camera matrix";
+    return result;
+  }
+
+  const cv::Mat P1 = projection_matrix(pose_prev, K);
+  const cv::Mat P2 = projection_matrix(pose_curr, K);
+
+  cv::Mat pts4d;
+  std::vector<cv::Point2f> a{uv_prev};
+  std::vector<cv::Point2f> b{uv_curr};
+  try {
+    cv::triangulatePoints(P1, P2, a, b, pts4d);
+  } catch (const cv::Exception& e) {
+    result.reject_reason = std::string("triangulatePoints failed: ") + e.err;
+    return result;
+  }
+
+  if (pts4d.empty() || pts4d.cols < 1 || pts4d.rows < 4) {
+    result.reject_reason = "empty triangulation";
+    return result;
+  }
+
+  pts4d.convertTo(pts4d, CV_64F);
+  const double w = pts4d.at<double>(3, 0);
+  if (!(std::abs(w) > 1e-12)) {
+    result.reject_reason = "homogeneous w ~ 0";
+    return result;
+  }
+  cv::Point3d Xw(pts4d.at<double>(0, 0) / w, pts4d.at<double>(1, 0) / w,
+                 pts4d.at<double>(2, 0) / w);
+  if (!is_finite_point(Xw)) {
+    result.reject_reason = "non-finite 3D point";
+    return result;
+  }
+
+  const cv::Mat R1 = pose_prev.R_world_camera.t();
+  const cv::Mat t1 = -R1 * pose_prev.t_world_camera;
+  const cv::Mat R2 = pose_curr.R_world_camera.t();
+  const cv::Mat t2 = -R2 * pose_curr.t_world_camera;
+  const cv::Mat X =
+      (cv::Mat_<double>(3, 1) << Xw.x, Xw.y, Xw.z);
+  const cv::Mat Xc1 = R1 * X + t1;
+  const cv::Mat Xc2 = R2 * X + t2;
+  result.depth_prev = Xc1.at<double>(2, 0);
+  result.depth_curr = Xc2.at<double>(2, 0);
+
+  if (!(result.depth_prev >= min_depth) || !(result.depth_curr >= min_depth)) {
+    result.reject_reason = "cheirality / depth too small";
+    return result;
+  }
+  if (result.depth_prev > max_depth || result.depth_curr > max_depth) {
+    result.reject_reason = "depth too large";
+    return result;
+  }
+
+  result.parallax_deg = ray_parallax_deg(Xw, pose_prev, pose_curr);
+  if (result.parallax_deg < min_parallax_deg) {
+    result.reject_reason = "insufficient parallax";
+    return result;
+  }
+
+  const cv::Point2d proj1 = project_point(Xw, pose_prev, K);
+  const cv::Point2d proj2 = project_point(Xw, pose_curr, K);
+  const double e1 = std::hypot(proj1.x - uv_prev.x, proj1.y - uv_prev.y);
+  const double e2 = std::hypot(proj2.x - uv_curr.x, proj2.y - uv_curr.y);
+  result.reproj_error_px = 0.5 * (e1 + e2);
+  if (!(result.reproj_error_px <= max_reproj_error_px)) {
+    result.reject_reason = "reprojection error too large";
+    return result;
+  }
+
+  result.point_world = Xw;
+  result.accepted = true;
+  return result;
+}
+
+std::size_t triangulate_correspondences(const FrameCorrespondences& corr,
+                                        const CameraPose& pose_prev,
+                                        const CameraPose& pose_curr,
+                                        const cv::Mat& K,
+                                        const MappingConfig& config,
+                                        SparseMap& map) {
+  if (!corr.valid || corr.points_prev.size() != corr.points_curr.size()) {
+    return 0;
+  }
+
+  const bool use_mask =
+      corr.f_ransac_applied &&
+      corr.f_inlier_mask.size() == corr.points_prev.size();
+
+  std::size_t added = 0;
+  for (std::size_t i = 0; i < corr.points_prev.size(); ++i) {
+    if (use_mask && corr.f_inlier_mask[i] == 0) {
+      continue;
+    }
+    const TriangulationResult tri = triangulate_and_validate(
+        corr.points_prev[i], corr.points_curr[i], pose_prev, pose_curr, K,
+        config.min_parallax_deg, config.max_reproj_error_px, config.min_depth,
+        config.max_depth);
+    if (!tri.accepted) {
+      continue;
+    }
+    map.add_point(tri.point_world, corr.prev_index, corr.curr_index,
+                  tri.reproj_error_px);
+    ++added;
+  }
+  return added;
+}
+
+void write_map_ply(const std::filesystem::path& path, const SparseMap& map) {
+  if (path.empty()) {
+    throw MappingError("Map output path is empty.");
+  }
+  std::error_code ec;
+  const auto parent = path.parent_path();
+  if (!parent.empty()) {
+    std::filesystem::create_directories(parent, ec);
+    if (ec) {
+      throw MappingError("Cannot create map directory '" + parent.string() +
+                         "': " + ec.message());
+    }
+  }
+
+  std::size_t n = map.valid_count();
+  std::ofstream out(path);
+  if (!out) {
+    throw MappingError("Failed to open map file '" + path.string() +
+                       "' for writing.");
+  }
+
+  out << "ply\n"
+      << "format ascii 1.0\n"
+      << "comment Stage 5 sparse map - coordinates are unit-step / "
+         "direction-only diagnostic units from Stage 4 VO (NOT metres).\n"
+      << "element vertex " << n << "\n"
+      << "property float x\n"
+      << "property float y\n"
+      << "property float z\n"
+      << "end_header\n";
+
+  for (const MapPoint& p : map.points()) {
+    if (!p.valid) {
+      continue;
+    }
+    out << p.position.x << ' ' << p.position.y << ' ' << p.position.z << '\n';
+  }
+}
+
+void write_map_csv(const std::filesystem::path& path, const SparseMap& map) {
+  if (path.empty()) {
+    throw MappingError("Map CSV path is empty.");
+  }
+  std::error_code ec;
+  const auto parent = path.parent_path();
+  if (!parent.empty()) {
+    std::filesystem::create_directories(parent, ec);
+    if (ec) {
+      throw MappingError("Cannot create map directory '" + parent.string() +
+                         "': " + ec.message());
+    }
+  }
+
+  std::ofstream out(path);
+  if (!out) {
+    throw MappingError("Failed to open map CSV '" + path.string() +
+                       "' for writing.");
+  }
+
+  out << "# Stage 5 sparse map CSV\n"
+      << "# Coordinates are unit-step / direction-only diagnostic units "
+         "(NOT metres).\n"
+      << "id,x,y,z,observation_count,valid,first_frame,last_frame,"
+         "mean_reproj_error_px\n";
+  for (const MapPoint& p : map.points()) {
+    out << p.id << ',' << p.position.x << ',' << p.position.y << ','
+        << p.position.z << ',' << p.observation_count << ','
+        << (p.valid ? 1 : 0) << ',' << p.first_frame << ',' << p.last_frame
+        << ',' << p.mean_reproj_error_px << '\n';
+  }
+}
+
+}  // namespace rtslam

@@ -1,0 +1,89 @@
+#pragma once
+
+#include <cstdint>
+#include <cstddef>
+#include <filesystem>
+#include <string>
+#include <vector>
+
+#include <opencv2/core.hpp>
+
+#include "rtslam/frame_correspondences.hpp"
+#include "rtslam/pipeline_config.hpp"
+#include "rtslam/pose.hpp"
+
+namespace rtslam {
+
+/// One landmark in the sparse map.
+///
+/// Positions live in the same camera-to-world frame as Stage 4 poses. With
+/// unit-step VO they are diagnostic / relative units — not metres.
+struct MapPoint {
+  std::int64_t id = -1;
+  cv::Point3d position{0.0, 0.0, 0.0};
+  int observation_count = 0;
+  bool valid = true;
+  std::int64_t first_frame = -1;
+  std::int64_t last_frame = -1;
+  double mean_reproj_error_px = 0.0;
+};
+
+struct TriangulationResult {
+  bool accepted = false;
+  std::string reject_reason;
+  cv::Point3d point_world{0.0, 0.0, 0.0};
+  double parallax_deg = 0.0;
+  double reproj_error_px = 0.0;
+  double depth_prev = 0.0;
+  double depth_curr = 0.0;
+};
+
+/// Persistent sparse map of triangulated points.
+class SparseMap {
+ public:
+  [[nodiscard]] const std::vector<MapPoint>& points() const noexcept {
+    return points_;
+  }
+
+  [[nodiscard]] std::size_t size() const noexcept { return points_.size(); }
+
+  [[nodiscard]] std::size_t valid_count() const noexcept;
+
+  /// Appends a validated point; returns its id.
+  std::int64_t add_point(const cv::Point3d& position, std::int64_t frame_a,
+                         std::int64_t frame_b, double reproj_error_px);
+
+  void clear();
+
+ private:
+  std::vector<MapPoint> points_;
+  std::int64_t next_id_ = 0;
+};
+
+/// Builds world-to-camera projection matrix P = K [R_cw | t_cw] from a
+/// camera-to-world pose (same convention as Stage 4).
+[[nodiscard]] cv::Mat projection_matrix(const CameraPose& world_from_camera,
+                                        const cv::Mat& K);
+
+/// Triangulates one correspondence with basic validation.
+[[nodiscard]] TriangulationResult triangulate_and_validate(
+    const cv::Point2f& uv_prev, const cv::Point2f& uv_curr,
+    const CameraPose& pose_prev, const CameraPose& pose_curr, const cv::Mat& K,
+    double min_parallax_deg, double max_reproj_error_px, double min_depth,
+    double max_depth);
+
+/// Triangulates Stage 3 correspondences between two posed frames.
+/// Prefers F-RANSAC inliers when the mask is present.
+[[nodiscard]] std::size_t triangulate_correspondences(
+    const FrameCorrespondences& corr, const CameraPose& pose_prev,
+    const CameraPose& pose_curr, const cv::Mat& K,
+    const MappingConfig& config, SparseMap& map);
+
+/// Writes an ASCII PLY point cloud (x y z only). Units match VO diagnostic
+/// scale — header comment states they are not metres.
+void write_map_ply(const std::filesystem::path& path, const SparseMap& map);
+
+/// Writes a simple CSV of valid map points.
+void write_map_csv(const std::filesystem::path& path, const SparseMap& map);
+
+}  // namespace rtslam

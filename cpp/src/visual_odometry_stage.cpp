@@ -107,6 +107,7 @@ void VisualOdometryStage::on_start(const VideoMetadata& /*metadata*/) {
 
 bool VisualOdometryStage::process(Frame& frame) {
   ++totals_.frames;
+  frame.pose_info.clear();
 
   if (!frame.has_valid_calibration) {
     throw VisualOdometryError(
@@ -305,10 +306,16 @@ void VisualOdometryStage::maybe_make_keyframe(
   }
 }
 
-void VisualOdometryStage::append_sample(const Frame& frame, bool accepted,
+void VisualOdometryStage::append_sample(Frame& frame, bool accepted,
                                         bool is_keyframe,
                                         const RelativePoseResult& estimate,
                                         const std::string& note) {
+  frame.pose_info.valid = true;
+  frame.pose_info.pose_accepted = accepted;
+  frame.pose_info.is_keyframe = is_keyframe;
+  frame.pose_info.state = state_;
+  frame.pose_info.pose = pose_;
+
   TrajectorySample s;
   s.timestamp_s = frame.timestamp_ms / 1000.0;
   s.frame_index = frame.index;

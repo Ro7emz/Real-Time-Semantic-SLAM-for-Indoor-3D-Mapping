@@ -1,0 +1,169 @@
+#include "rtslam/mapping_stage.hpp"
+
+#include <iostream>
+#include <sstream>
+
+#include <opencv2/imgproc.hpp>
+
+namespace rtslam {
+
+MappingStage::MappingStage(MappingConfig config, CameraConfig camera)
+    : config_(std::move(config)), camera_(std::move(camera)) {
+  config_.validate();
+  camera_.validate_calibrated();
+  K_ = camera_.camera_matrix();
+}
+
+void MappingStage::on_start(const VideoMetadata& /*metadata*/) {
+  map_.clear();
+  totals_ = {};
+  have_prev_pose_ = false;
+  prev_pose_index_ = -1;
+  prev_pose_ = CameraPose::identity();
+
+  if (!config_.map_output.empty()) {
+    map_path_ = config_.map_output;
+  } else {
+    map_path_ =
+        std::filesystem::path("outputs") / "maps" / "sparse_map.ply";
+  }
+}
+
+bool MappingStage::process(Frame& frame) {
+  ++totals_.frames;
+
+  if (!frame.has_valid_calibration || !frame.was_undistorted) {
+    throw MappingError(
+        "Sparse mapping requires calibrated undistorted frames (--config and "
+        "--undistort).");
+  }
+
+  const FramePoseInfo& pose_info = frame.pose_info;
+  if (!pose_info.valid) {
+    throw MappingError(
+        "Sparse mapping requires VisualOdometryStage to publish pose_info. "
+        "Enable --vo with --map.");
+  }
+
+  // Triangulate when we have a previous accepted pose and current accepted
+  // pose, Stage 3 correspondences linking them, and (optionally) a keyframe.
+  const bool want_tri =
+      pose_info.pose_accepted && have_prev_pose_ &&
+      (!config_.keyframes_only || pose_info.is_keyframe);
+
+  if (want_tri) {
+    const FrameCorrespondences& corr = frame.correspondences;
+    if (!corr.valid || corr.curr_index != frame.index ||
+        corr.prev_index != prev_pose_index_) {
+      // Stale or missing correspondences — skip triangulation this frame.
+    } else if (static_cast<int>(corr.size()) < config_.min_correspondences) {
+      // Too few matches.
+    } else {
+      ++totals_.triangulation_attempts;
+      if (pose_info.is_keyframe) {
+        ++totals_.keyframes_used;
+      }
+
+      const std::size_t before = map_.size();
+      const std::size_t added = triangulate_correspondences(
+          corr, prev_pose_, pose_info.pose, K_, config_, map_);
+      totals_.points_added += static_cast<std::int64_t>(added);
+
+      // Approximate rejects as attempted inliers minus added.
+      std::size_t attempted = 0;
+      const bool use_mask =
+          corr.f_ransac_applied &&
+          corr.f_inlier_mask.size() == corr.points_prev.size();
+      if (use_mask) {
+        for (char m : corr.f_inlier_mask) {
+          if (m) {
+            ++attempted;
+          }
+        }
+      } else {
+        attempted = corr.size();
+      }
+      if (attempted > added) {
+        totals_.points_rejected +=
+            static_cast<std::int64_t>(attempted - added);
+      }
+      (void)before;
+    }
+  }
+
+  // Remember last accepted pose for the next consecutive triangulation.
+  if (pose_info.pose_accepted && pose_info.pose.valid()) {
+    prev_pose_ = pose_info.pose;
+    prev_pose_index_ = frame.index;
+    have_prev_pose_ = true;
+  }
+
+  if (config_.draw_map) {
+    draw_overlay(frame);
+  }
+  print_stats(frame.index, false);
+  return true;
+}
+
+void MappingStage::draw_overlay(Frame& frame) const {
+  if (frame.image.empty()) {
+    return;
+  }
+  std::ostringstream banner;
+  banner << "MAP pts=" << map_.valid_count()
+         << " added=" << totals_.points_added
+         << " (unit-step units, NOT m)";
+  cv::putText(frame.image, banner.str(),
+              cv::Point(10, std::max(24, frame.image.rows - 40)),
+              cv::FONT_HERSHEY_SIMPLEX, 0.5, cv::Scalar(0, 200, 255), 1,
+              cv::LINE_AA);
+}
+
+void MappingStage::print_stats(std::int64_t frame_index, bool force) const {
+  if (!force) {
+    if (config_.stats_interval <= 0) {
+      return;
+    }
+    if (frame_index >= 0 && (frame_index % config_.stats_interval) != 0) {
+      return;
+    }
+  }
+  std::cout << "map[" << frame_index << "]"
+            << " points=" << map_.valid_count()
+            << " added_total=" << totals_.points_added
+            << " attempts=" << totals_.triangulation_attempts << '\n';
+}
+
+void MappingStage::export_map() const {
+  write_map_ply(map_path_, map_);
+  if (config_.write_csv) {
+    std::filesystem::path csv = map_path_;
+    csv.replace_extension(".csv");
+    write_map_csv(csv, map_);
+  }
+}
+
+void MappingStage::on_finish() {
+  if (map_.valid_count() > 0 || totals_.triangulation_attempts > 0) {
+    export_map();
+    std::cout << "\nSparse map written to " << map_path_.string() << "\n"
+              << "  NOTE: coordinates are unit-step / direction-only "
+                 "diagnostic units (NOT metres).\n";
+    if (config_.write_csv) {
+      std::filesystem::path csv = map_path_;
+      csv.replace_extension(".csv");
+      std::cout << "  CSV also written to " << csv.string() << "\n";
+    }
+  }
+
+  std::cout << "\nSparse mapping summary\n"
+            << "  frames                 : " << totals_.frames << '\n'
+            << "  triangulation attempts : " << totals_.triangulation_attempts
+            << '\n'
+            << "  keyframes used         : " << totals_.keyframes_used << '\n'
+            << "  points added           : " << totals_.points_added << '\n'
+            << "  points rejected        : " << totals_.points_rejected << '\n'
+            << "  map size (valid)       : " << map_.valid_count() << '\n';
+}
+
+}  // namespace rtslam

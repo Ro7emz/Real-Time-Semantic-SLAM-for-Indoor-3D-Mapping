@@ -215,6 +215,34 @@ void VisualOdometryConfig::validate() const {
   }
 }
 
+void MappingConfig::validate() const {
+  if (min_correspondences < 1) {
+    throw MappingConfigError(
+        "mapping.min_correspondences must be at least 1.");
+  }
+  if (!(min_parallax_deg >= 0.0) || !std::isfinite(min_parallax_deg)) {
+    throw MappingConfigError(
+        "mapping.min_parallax_deg must be a finite non-negative number.");
+  }
+  if (!(max_reproj_error_px > 0.0) || !std::isfinite(max_reproj_error_px)) {
+    throw MappingConfigError(
+        "mapping.max_reproj_error_px must be a finite value greater than 0.");
+  }
+  if (!(min_depth > 0.0) || !std::isfinite(min_depth)) {
+    throw MappingConfigError(
+        "mapping.min_depth must be a finite value greater than 0.");
+  }
+  if (!(max_depth > min_depth) || !std::isfinite(max_depth)) {
+    throw MappingConfigError(
+        "mapping.max_depth must be finite and greater than min_depth.");
+  }
+  if (stats_interval < 0) {
+    throw MappingConfigError(
+        "mapping.stats_interval must not be negative (use 0 to silence "
+        "per-frame logs).");
+  }
+}
+
 void CameraConfig::validate_calibrated() const {
   if (!is_calibrated()) {
     throw CalibrationError(
@@ -395,6 +423,31 @@ PipelineConfig PipelineConfig::load(const std::filesystem::path& path) {
         read_int(vo, "stats_interval", config.vo.stats_interval);
   }
 
+  if (const cv::FileNode mapping = fs["mapping"]; !mapping.empty()) {
+    config.mapping.enabled =
+        read_bool(mapping, "enabled", config.mapping.enabled);
+    config.mapping.keyframes_only =
+        read_bool(mapping, "keyframes_only", config.mapping.keyframes_only);
+    config.mapping.min_correspondences = read_int(
+        mapping, "min_correspondences", config.mapping.min_correspondences);
+    config.mapping.min_parallax_deg = read_double(
+        mapping, "min_parallax_deg", config.mapping.min_parallax_deg);
+    config.mapping.max_reproj_error_px = read_double(
+        mapping, "max_reproj_error_px", config.mapping.max_reproj_error_px);
+    config.mapping.min_depth =
+        read_double(mapping, "min_depth", config.mapping.min_depth);
+    config.mapping.max_depth =
+        read_double(mapping, "max_depth", config.mapping.max_depth);
+    config.mapping.map_output =
+        read_string(mapping, "map_output", config.mapping.map_output);
+    config.mapping.write_csv =
+        read_bool(mapping, "write_csv", config.mapping.write_csv);
+    config.mapping.draw_map =
+        read_bool(mapping, "draw_map", config.mapping.draw_map);
+    config.mapping.stats_interval =
+        read_int(mapping, "stats_interval", config.mapping.stats_interval);
+  }
+
   if (!(config.video.display_scale > 0.0)) {
     throw ConfigError("video.display_scale must be greater than 0 in '" +
                       path.string() + "'.");
@@ -416,6 +469,13 @@ PipelineConfig PipelineConfig::load(const std::filesystem::path& path) {
   } catch (const VisualOdometryConfigError& e) {
     throw ConfigError(std::string("Invalid vo section in '") + path.string() +
                       "': " + e.what());
+  }
+
+  try {
+    config.mapping.validate();
+  } catch (const MappingConfigError& e) {
+    throw ConfigError(std::string("Invalid mapping section in '") +
+                      path.string() + "': " + e.what());
   }
 
   // Partially filled intrinsics are a configuration error; fully empty
@@ -529,6 +589,18 @@ void PipelineConfig::save(const std::filesystem::path& path) const {
      << "draw_trajectory" << (vo.draw_trajectory ? 1 : 0)
      << "trajectory_output" << vo.trajectory_output << "stats_interval"
      << vo.stats_interval << "}";
+
+  fs << "mapping"
+     << "{"
+     << "enabled" << (mapping.enabled ? 1 : 0) << "keyframes_only"
+     << (mapping.keyframes_only ? 1 : 0) << "min_correspondences"
+     << mapping.min_correspondences << "min_parallax_deg"
+     << mapping.min_parallax_deg << "max_reproj_error_px"
+     << mapping.max_reproj_error_px << "min_depth" << mapping.min_depth
+     << "max_depth" << mapping.max_depth << "map_output" << mapping.map_output
+     << "write_csv" << (mapping.write_csv ? 1 : 0) << "draw_map"
+     << (mapping.draw_map ? 1 : 0) << "stats_interval"
+     << mapping.stats_interval << "}";
 }
 
 }  // namespace rtslam

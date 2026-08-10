@@ -59,12 +59,16 @@ tests. Calibration is optional here; Stage 4 calibrated VO requires it.
 Deliverables: `RelativePoseEstimator`, `VisualOdometryStage`, Stage 4 tests.
 This is visual odometry, not full SLAM (no landmarks, loops, or global BA).
 
-## Stage 5 — Sparse 3D mapping
+## Stage 5 — Sparse 3D mapping (implemented)
 
-- Map points with observations from multiple keyframes.
-- Local bundle adjustment over a sliding window of keyframes.
-- Point cloud export to `outputs/maps/` for external viewers.
-- Multi-frame triangulation as the path to consistent monocular scale.
+- Reuses Stage 3 correspondences and Stage 4 camera-to-world poses / keyframes.
+- Persistent `MapPoint` list (id, position, observation count, validity).
+- Triangulation with finite / cheirality / parallax / reprojection checks.
+- ASCII PLY (+ optional CSV) export under `outputs/maps/` (gitignored).
+- Disabled by default; `--map` implies `--vo`.
+- No bundle adjustment, no multi-keyframe landmark fusion, no loop closure.
+
+Deliverables: `SparseMap`, `MappingStage`, Stage 5 tests.
 
 ## Stage 6 — SLAM and loop closure
 
@@ -72,6 +76,7 @@ This is visual odometry, not full SLAM (no landmarks, loops, or global BA).
 - Loop candidate verification, pose graph construction and global optimisation.
 - Relocalisation after tracking loss, and drift measured before and after loop
   closure.
+- Local bundle adjustment and multi-view landmark refinement.
 
 ## Stage 7 — Python object detection and tracking
 

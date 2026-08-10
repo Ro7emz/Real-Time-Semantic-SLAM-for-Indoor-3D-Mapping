@@ -19,25 +19,27 @@ logic lives in the library.
 | `FeatureMatchStage` | `rtslam/feature_match_stage.hpp` | Consecutive-frame matching; publishes `FrameCorrespondences`. |
 | `CameraPose` / `RelativePose` | `rtslam/pose.hpp` | Camera-to-world pose; OpenCV `T_curr_prev` relative motion. |
 | `RelativePoseEstimator` | `rtslam/visual_odometry.hpp` | `findEssentialMat` + `recoverPose` with motion checks. |
-| `VisualOdometryStage` | `rtslam/visual_odometry_stage.hpp` | Tracking state, unit-step accumulation, CSV export, overlay. |
+| `VisualOdometryStage` | `rtslam/visual_odometry_stage.hpp` | Tracking state, unit-step accumulation, CSV export, overlay; publishes `FramePoseInfo`. |
+| `MapPoint` / `SparseMap` | `rtslam/sparse_map.hpp` | Persistent triangulated landmarks; PLY/CSV export. |
+| `MappingStage` | `rtslam/mapping_stage.hpp` | Triangulates Stage 3 matches with Stage 4 poses. |
 | `VideoPipeline` | `rtslam/video_pipeline.hpp` | Drives source and stages, collects `PipelineStats`. |
-| `PipelineConfig` | `rtslam/pipeline_config.hpp` | Camera, video, features, and VO settings; load/save YAML. |
+| `PipelineConfig` | `rtslam/pipeline_config.hpp` | Camera, video, features, VO, and mapping settings. |
 | `ChessboardSpec` / `CalibrationCollector` / `CameraCalibrator` | `rtslam/camera_calibration.hpp` | Board geometry, diverse view collection, `calibrateCamera`. |
 
 ## Data flow
 
 ```
-VideoSource ──Frame──> [UndistortStage?] ──> [FeatureMatchStage?] ──> [VisualOdometryStage?] ──> [DisplayStage?]
-                              │                        │                         │
-                              │                        └── FrameCorrespondences  │
-                              └── was_undistorted / has_valid_calibration        │
-                                                                                 └── unit-step diagnostic path
+VideoSource ──Frame──> [Undistort?] ──> [Features?] ──> [VO?] ──> [Mapping?] ──> [Display?]
+                              │              │             │           │
+                              │              └── FrameCorrespondences  │
+                              └── was_undistorted / calib              └── SparseMap
+                                                     └── FramePoseInfo
 ```
 
 `VideoPipeline::run` calls `on_start` once per stage, then for every frame
 invokes each stage in insertion order. A stage returning `false` from `process`
 stops the run. `on_finish` always runs. Stages may rewrite `frame.image` in
-place (undistort remap, feature / VO overlays).
+place (undistort remap, feature / VO / map overlays).
 
 ## Camera calibration flow
 
@@ -129,13 +131,29 @@ are rejected. Translation is never fabricated when geometry is unreliable.
 VO requires `--config` (calibrated) and `--undistort`, and implies feature
 matching. It is disabled by default.
 
+## Sparse mapping flow (Stage 5)
+
+```
+FrameCorrespondences + FramePoseInfo (from VO) + K
+        │
+        ▼
+triangulatePoints (camera-to-world → P = K[R_cw|t_cw])
+   finite / cheirality / parallax / reprojection checks
+        │
+        ▼
+SparseMap (persistent MapPoints) → PLY / CSV export
+```
+
+Mapping does not re-run ORB or matching. Coordinates share Stage 4's unit-step
+diagnostic scale. There is no bundle adjustment yet.
+
 ## Error handling
 
 Construction validates and throws: `VideoSourceError`, `ConfigError`,
 `CalibrationError`, `FeatureConfigError`, `VisualOdometryConfigError`,
-`VisualOdometryError`. Steady-state `VideoSource::read` returns `false` at end
-of stream. Applications catch by type and map failures to a message and a
-non-zero exit code.
+`VisualOdometryError`, `MappingConfigError`, `MappingError`. Steady-state
+`VideoSource::read` returns `false` at end of stream. Applications catch by
+type and map failures to a message and a non-zero exit code.
 
 ## Adding a stage
 
@@ -143,13 +161,12 @@ non-zero exit code.
 2. Add the source file to `rtslam_core` in `cpp/CMakeLists.txt`.
 3. Construct it in an application and call `pipeline.add_stage(...)`.
 
-Next planned stage: sparse 3D mapping (Stage 5), which will triangulate
-landmarks and enable scale-consistent multi-frame geometry.
+Next planned stage: SLAM and loop closure (Stage 6).
 
 ## Configuration
 
 Settings resolve in one direction: built-in defaults, then the file given with
 `--config`, then command line flags. `config/default.yaml` stays uncalibrated
-and keeps `features.enabled: 0` and `vo.enabled: 0` on purpose. Real intrinsics
-come from `camera_calibration` output (gitignored). Feature matching and VO are
-opt-in via `--features` / `--vo`.
+and keeps `features.enabled`, `vo.enabled`, and `mapping.enabled` at `0` on
+purpose. Real intrinsics come from `camera_calibration` output (gitignored).
+Feature matching, VO, and mapping are opt-in.

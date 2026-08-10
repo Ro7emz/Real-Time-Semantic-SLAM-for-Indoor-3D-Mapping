@@ -1,6 +1,6 @@
-// Video pipeline application (stages 1-4): decode, optional undistort,
+// Video pipeline application (stages 1-5): decode, optional undistort,
 // optional ORB feature matching, optional calibrated monocular VO, optional
-// display.
+// sparse mapping, optional display.
 
 #include <cstdlib>
 #include <exception>
@@ -19,6 +19,7 @@
 
 #include "rtslam/display_stage.hpp"
 #include "rtslam/feature_match_stage.hpp"
+#include "rtslam/mapping_stage.hpp"
 #include "rtslam/pipeline_config.hpp"
 #include "rtslam/undistort_stage.hpp"
 #include "rtslam/video_pipeline.hpp"
@@ -34,9 +35,11 @@ struct CommandLine {
   std::optional<bool> undistort;
   std::optional<bool> features;
   std::optional<bool> vo;
+  std::optional<bool> mapping;
   std::optional<bool> draw_keypoints;
   std::optional<bool> draw_matches;
   std::optional<bool> draw_trajectory;
+  std::optional<bool> draw_map;
   std::optional<bool> mutual;
   std::optional<bool> ransac;
   std::optional<int> max_features;
@@ -49,6 +52,7 @@ struct CommandLine {
   std::optional<double> min_parallax;
   std::optional<double> max_rotation;
   std::optional<std::string> trajectory_output;
+  std::optional<std::string> map_output;
   bool help = false;
 };
 
@@ -59,7 +63,7 @@ class UsageError : public std::runtime_error {
 };
 
 void print_usage(std::ostream& out, std::string_view program) {
-  out << "Real-Time Semantic SLAM :: video pipeline (stages 1-4)\n\n"
+  out << "Real-Time Semantic SLAM :: video pipeline (stages 1-5)\n\n"
       << "Usage:\n"
       << "  " << program << " <video-path> [options]\n\n"
       << "Options:\n"
@@ -76,6 +80,10 @@ void print_usage(std::ostream& out, std::string_view program) {
       << "  --vo                   Enable calibrated monocular visual "
          "odometry (implies --features; requires --config and --undistort).\n"
       << "  --no-vo                Force VO off (default).\n"
+      << "  --map                  Enable sparse 3D mapping (implies --vo).\n"
+      << "  --no-map               Force mapping off (default).\n"
+      << "  --map-output <path>    PLY path for the sparse map (mapping only).\n"
+      << "  --draw-map             Overlay map point count (implies --map).\n"
       << "  --trajectory-output <path>  CSV path for the diagnostic "
          "trajectory (VO only).\n"
       << "  --draw-trajectory      Overlay top-down unit-step X-Z path "
@@ -99,16 +107,16 @@ void print_usage(std::ostream& out, std::string_view program) {
       << "  --scale <factor>       Scale factor for the display window.\n"
       << "  -h, --help             Show this message.\n\n"
       << "Notes:\n"
-      << "  VO translation is a unit-step / direction-only diagnostic — NOT "
-         "metres.\n"
-      << "  Stages 1-3 stay unchanged when --vo is omitted.\n\n"
+      << "  VO/map coordinates are unit-step / direction-only diagnostic — "
+         "NOT metres.\n"
+      << "  Stages 1-4 stay unchanged when --map is omitted.\n\n"
       << "Examples:\n"
       << "  " << program << " data/raw/apartment_walk.mp4\n"
       << "  " << program
       << " data/raw/apartment_walk.mp4 --features --draw-matches --display\n"
       << "  " << program
       << " data/raw/room.mp4 --config config/camera_calib.yaml --undistort "
-         "--vo --draw-trajectory --display\n";
+         "--vo --map --display\n";
 }
 
 std::string require_value(const std::vector<std::string>& args, std::size_t i,
@@ -171,6 +179,13 @@ CommandLine parse_command_line(const std::vector<std::string>& args) {
       cli.vo = true;
     } else if (arg == "--no-vo") {
       cli.vo = false;
+    } else if (arg == "--map") {
+      cli.mapping = true;
+    } else if (arg == "--no-map") {
+      cli.mapping = false;
+    } else if (arg == "--draw-map") {
+      cli.draw_map = true;
+      cli.mapping = true;
     } else if (arg == "--draw-trajectory") {
       cli.draw_trajectory = true;
       cli.vo = true;
@@ -193,6 +208,9 @@ CommandLine parse_command_line(const std::vector<std::string>& args) {
       ++i;
     } else if (arg == "--trajectory-output") {
       cli.trajectory_output = require_value(args, i, arg);
+      ++i;
+    } else if (arg == "--map-output") {
+      cli.map_output = require_value(args, i, arg);
       ++i;
     } else if (arg == "--max-frames") {
       const int value = parse_int(require_value(args, i, arg), arg);
@@ -364,6 +382,7 @@ int main(int argc, char** argv) {
     bool undistort = cli.undistort.value_or(config.video.undistort);
     bool features = cli.features.value_or(config.features.enabled);
     bool vo = cli.vo.value_or(config.vo.enabled);
+    bool mapping = cli.mapping.value_or(config.mapping.enabled);
     const double scale = cli.scale.value_or(config.video.display_scale);
     const int max_frames = cli.max_frames.value_or(config.video.max_frames);
 
@@ -378,6 +397,10 @@ int main(int argc, char** argv) {
     if (cli.draw_trajectory) {
       config.vo.draw_trajectory = true;
       vo = true;
+    }
+    if (cli.draw_map) {
+      config.mapping.draw_map = true;
+      mapping = true;
     }
     if (cli.max_features) {
       config.features.max_features = *cli.max_features;
@@ -409,8 +432,18 @@ int main(int argc, char** argv) {
     if (cli.trajectory_output) {
       config.vo.trajectory_output = *cli.trajectory_output;
     }
+    if (cli.map_output) {
+      config.mapping.map_output = *cli.map_output;
+    }
 
-    // --vo implies features. Explicit --no-features with --vo is an error.
+    // --map implies --vo; --vo implies features.
+    if (mapping) {
+      if (cli.vo && !*cli.vo) {
+        throw rtslam::MappingError(
+            "--map requires visual odometry; remove --no-vo.");
+      }
+      vo = true;
+    }
     if (vo) {
       if (cli.features && !*cli.features) {
         throw rtslam::VisualOdometryError(
@@ -421,8 +454,10 @@ int main(int argc, char** argv) {
 
     config.features.enabled = features;
     config.vo.enabled = vo;
+    config.mapping.enabled = mapping;
     config.features.validate();
     config.vo.validate();
+    config.mapping.validate();
 
     if (undistort && !cli.config_path) {
       throw rtslam::CalibrationError(
@@ -447,6 +482,10 @@ int main(int argc, char** argv) {
       config.camera.validate_calibrated();
     }
 
+    if (mapping && !vo) {
+      throw rtslam::MappingError("--map requires --vo.");
+    }
+
     rtslam::VideoSource source(cli.video_path);
     print_video_info(source);
     if (cli.config_path) {
@@ -457,7 +496,7 @@ int main(int argc, char** argv) {
     const double container_fps = source.metadata().fps;
     rtslam::VideoPipeline pipeline(std::move(source));
 
-    // Order: undistort → features → vo → display.
+    // Order: undistort → features → vo → mapping → display.
     if (undistort) {
       pipeline.add_stage(
           std::make_shared<rtslam::UndistortStage>(config.camera));
@@ -485,6 +524,15 @@ int main(int argc, char** argv) {
       pipeline.add_stage(vo_stage);
       std::cout << "Visual odometry stage enabled "
                    "(unit-step / direction-only diagnostic trajectory).\n";
+    }
+
+    std::shared_ptr<rtslam::MappingStage> mapping_stage;
+    if (mapping) {
+      mapping_stage = std::make_shared<rtslam::MappingStage>(config.mapping,
+                                                             config.camera);
+      pipeline.add_stage(mapping_stage);
+      std::cout << "Sparse mapping stage enabled "
+                   "(persistent triangulated points; diagnostic units).\n";
     }
 
     std::shared_ptr<rtslam::DisplayStage> display_stage;
@@ -527,6 +575,12 @@ int main(int argc, char** argv) {
     return EXIT_FAILURE;
   } catch (const rtslam::VisualOdometryError& e) {
     std::cerr << "Visual odometry error: " << e.what() << '\n';
+    return EXIT_FAILURE;
+  } catch (const rtslam::MappingConfigError& e) {
+    std::cerr << "Mapping configuration error: " << e.what() << '\n';
+    return EXIT_FAILURE;
+  } catch (const rtslam::MappingError& e) {
+    std::cerr << "Mapping error: " << e.what() << '\n';
     return EXIT_FAILURE;
   } catch (const rtslam::CalibrationError& e) {
     std::cerr << "Calibration error: " << e.what() << '\n';
