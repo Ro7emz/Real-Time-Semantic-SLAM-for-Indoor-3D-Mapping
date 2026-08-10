@@ -123,8 +123,15 @@ with a deterministic synthetic drift/closure smoke.
 Deliverables: `SemanticMask` helpers, `SemanticDnnBackend`, `SemanticStage`,
 ADE20K label list, Stage 9 tests (no weight download required).
 
-## Stage 10 — Semantic 3D mapping (planned)
+## Stage 10 — Semantic 3D MapPoint fusion (implemented)
 
-- Fuse 2D semantic labels with MapPoints / sparse geometry across views.
-- Object-level aggregation and class voting.
-- Semantic map export. Deep learning remains optional / external weights.
+- Optional stage after 2D semantic: project valid MapPoints into the current
+  camera, sample `SemanticMask`, accumulate per-point class votes.
+- `MapPoint` stores vote counts, total semantic observations, winning class id,
+  and confidence = winning / total.
+- Enabled with `--semantic-fusion` (implies `--semantic` and `--map`).
+- Mapping / tracking do not depend on fusion success; missing masks are skipped.
+- No dense reconstruction, object detection, or Stage 11 visualisation.
+
+Deliverables: `project_world_to_image`, `fuse_semantic_into_map`,
+`SemanticFusionStage`, Stage 10 unit tests (no weight download required).

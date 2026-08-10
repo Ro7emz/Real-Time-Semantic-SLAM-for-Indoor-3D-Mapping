@@ -169,6 +169,8 @@ Options:
 | `--semantic-labels <path>` | Label list (one name per line). |
 | `--draw-semantic` | Overlay class colours (implies `--semantic`). |
 | `--semantic-interval <n>` | Run inference every n frames. |
+| `--semantic-fusion` | Fuse 2D labels into MapPoints (implies `--semantic` and `--map`). |
+| `--no-semantic-fusion` | Disable MapPoint fusion (default). |
 | `--trajectory-output <path>` | CSV path for the diagnostic trajectory (VO only). |
 | `--draw-trajectory` | Overlay top-down unit-step X–Z path (implies `--vo`). |
 | `-h`, `--help` | Show usage. |
@@ -530,11 +532,15 @@ ctest --test-dir build --output-on-failure
 .\build\bin\stage8_tests.exe
 ```
 
-## Semantic segmentation (stage 9)
+## Semantic segmentation (stage 9) and MapPoint fusion (stage 10)
 
 Stage 9 runs **2D semantic segmentation** with OpenCV DNN on a local ONNX
-model and publishes a `SemanticMask` on each frame. Stage 10 will fuse those
-labels into the sparse map later (planned).
+model and publishes a `SemanticMask` on each frame.
+
+Stage 10 optionally **fuses** those labels into persistent MapPoints
+(`--semantic-fusion`): project each valid landmark into the current camera,
+sample the mask, and accumulate class votes / confidence. Mapping and tracking
+do not depend on fusion success.
 
 ### Backend and labels
 
@@ -544,7 +550,7 @@ labels into the sparse map later (planned).
 - **Weights:** not shipped. Place an ADE20K ONNX model under
   `models/semantic/` — see that folder’s README.
 
-### Run
+### Run (segmentation only)
 
 ```powershell
 .\build\bin\video_pipeline.exe data\raw\synthetic_walk.mp4 `
@@ -556,14 +562,25 @@ labels into the sparse map later (planned).
 No VO/map/loop required. If the model path is missing, the app exits with a
 clear error.
 
+### Run (2D semantic + MapPoint fusion)
+
+```powershell
+.\build\bin\video_pipeline.exe data\raw\synthetic_walk.mp4 `
+    --config config\camera_calib.yaml --undistort --vo --map `
+    --semantic --semantic-model models\semantic\segformer_b0_ade20k.onnx `
+    --semantic-labels models\semantic\ade20k_labels.txt `
+    --semantic-fusion --max-frames 60
+```
+
 ### Tests
 
 ```powershell
 .\build\bin\stage9_tests.exe
+.\build\bin\stage10_tests.exe
 ```
 
-Stage 9 unit tests cover helpers and overlay paths — they do **not** download
-neural weights.
+Stage 9/10 unit tests cover helpers and fusion voting — they do **not**
+download neural weights.
 
 ## Configuration
 

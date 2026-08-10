@@ -163,4 +163,6 @@ semantic:
    draw_semantic: 0
    overlay_alpha: 0.45
    draw_legend: 1
+   # Stage 10: fuse 2D mask into SparseMap MapPoints (requires --map).
+   fuse_map_points: 0
    stats_interval: 30

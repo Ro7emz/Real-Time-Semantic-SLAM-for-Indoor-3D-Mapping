@@ -1,7 +1,8 @@
-// Video pipeline application (stages 1-9): decode, optional undistort,
+// Video pipeline application (stages 1-10): decode, optional undistort,
 // optional ORB feature matching, optional calibrated monocular VO, optional
 // sparse mapping, optional loop-closure detection, optional pose-graph
-// optimisation, optional semantic segmentation, optional display.
+// optimisation, optional semantic segmentation, optional semantic MapPoint
+// fusion, optional display.
 
 #include <cstdlib>
 #include <exception>
@@ -24,6 +25,7 @@
 #include "rtslam/mapping_stage.hpp"
 #include "rtslam/pipeline_config.hpp"
 #include "rtslam/pose_graph_stage.hpp"
+#include "rtslam/semantic_fusion.hpp"
 #include "rtslam/semantic_stage.hpp"
 #include "rtslam/undistort_stage.hpp"
 #include "rtslam/video_pipeline.hpp"
@@ -43,6 +45,7 @@ struct CommandLine {
   std::optional<bool> loop;
   std::optional<bool> pose_graph;
   std::optional<bool> semantic;
+  std::optional<bool> semantic_fusion;
   std::optional<bool> draw_keypoints;
   std::optional<bool> draw_matches;
   std::optional<bool> draw_trajectory;
@@ -114,6 +117,9 @@ void print_usage(std::ostream& out, std::string_view program) {
       << "  --semantic-labels <path> Label list (one name per line).\n"
       << "  --draw-semantic        Overlay class colours (implies --semantic).\n"
       << "  --semantic-interval <n> Run inference every n frames.\n"
+      << "  --semantic-fusion      Fuse 2D labels into MapPoints (implies "
+         "--semantic and --map).\n"
+      << "  --no-semantic-fusion   Disable MapPoint fusion (default).\n"
       << "  --loop-min-separation <n>  Min keyframe gap for loop candidates.\n"
       << "  --loop-min-matches <n> Minimum descriptor matches for a candidate.\n"
       << "  --loop-min-inliers <n> Minimum geometric inliers to accept a loop.\n"
@@ -146,8 +152,8 @@ void print_usage(std::ostream& out, std::string_view program) {
          "NOT metres.\n"
       << "  --loop detects/verifies closures; --pose-graph corrects keyframe "
          "poses (no full BA).\n"
-      << "  --semantic runs 2D ONNX segmentation; Stage 10 will fuse labels "
-         "into the sparse map later (planned).\n"
+      << "  --semantic runs 2D ONNX segmentation; --semantic-fusion projects "
+         "MapPoints into the mask and accumulates class votes.\n"
       << "  Stages 1-8 stay unchanged when --semantic is omitted.\n\n"
       << "Examples:\n"
       << "  " << program << " data/raw/apartment_walk.mp4\n"
@@ -155,6 +161,11 @@ void print_usage(std::ostream& out, std::string_view program) {
       << " data/raw/room.mp4 --semantic --semantic-model "
          "models/semantic/segformer_b0_ade20k.onnx "
          "--draw-semantic --display\n"
+      << "  " << program
+      << " data/raw/room.mp4 --config config/camera_calib.yaml --undistort "
+         "--vo --map --semantic --semantic-model "
+         "models/semantic/segformer_b0_ade20k.onnx --semantic-fusion "
+         "--max-frames 60\n"
       << "  " << program
       << " data/raw/room.mp4 --config config/camera_calib.yaml --undistort "
          "--vo --map --loop --pose-graph --display\n";
@@ -236,6 +247,12 @@ CommandLine parse_command_line(const std::vector<std::string>& args) {
       cli.semantic = true;
     } else if (arg == "--no-semantic") {
       cli.semantic = false;
+    } else if (arg == "--semantic-fusion") {
+      cli.semantic_fusion = true;
+      cli.semantic = true;
+      cli.mapping = true;
+    } else if (arg == "--no-semantic-fusion") {
+      cli.semantic_fusion = false;
     } else if (arg == "--draw-semantic") {
       cli.draw_semantic = true;
       cli.semantic = true;
@@ -468,6 +485,8 @@ int main(int argc, char** argv) {
     bool loop = cli.loop.value_or(config.loop.enabled);
     bool pose_graph = cli.pose_graph.value_or(config.pose_graph.enabled);
     bool semantic = cli.semantic.value_or(config.semantic.enabled);
+    bool semantic_fusion =
+        cli.semantic_fusion.value_or(config.semantic.fuse_map_points);
     const double scale = cli.scale.value_or(config.video.display_scale);
     const int max_frames = cli.max_frames.value_or(config.video.max_frames);
 
@@ -548,9 +567,33 @@ int main(int argc, char** argv) {
       config.semantic.draw_semantic = true;
       semantic = true;
     }
+    if (cli.semantic_fusion && *cli.semantic_fusion) {
+      config.semantic.fuse_map_points = true;
+      semantic_fusion = true;
+      semantic = true;
+      mapping = true;
+    }
+    if (cli.semantic_fusion && !*cli.semantic_fusion) {
+      config.semantic.fuse_map_points = false;
+      semantic_fusion = false;
+    }
 
     // --pose-graph implies --loop; --map/--loop imply --vo; --vo implies features.
     // --semantic is independent of VO.
+    // --semantic-fusion implies --semantic and --map.
+    if (semantic_fusion) {
+      if (cli.semantic && !*cli.semantic) {
+        throw rtslam::SemanticError(
+            "--semantic-fusion requires semantic segmentation; remove "
+            "--no-semantic.");
+      }
+      if (cli.mapping && !*cli.mapping) {
+        throw rtslam::SemanticError(
+            "--semantic-fusion requires sparse mapping; remove --no-map.");
+      }
+      semantic = true;
+      mapping = true;
+    }
     if (pose_graph) {
       if (cli.loop && !*cli.loop) {
         throw rtslam::PoseGraphError(
@@ -586,12 +629,20 @@ int main(int argc, char** argv) {
     config.loop.enabled = loop;
     config.pose_graph.enabled = pose_graph;
     config.semantic.enabled = semantic;
+    config.semantic.fuse_map_points = semantic_fusion;
     config.features.validate();
     config.vo.validate();
     config.mapping.validate();
     config.loop.validate();
     config.pose_graph.validate();
     config.semantic.validate();
+
+    if (semantic_fusion && !mapping) {
+      throw rtslam::SemanticError("--semantic-fusion requires --map.");
+    }
+    if (semantic_fusion && !semantic) {
+      throw rtslam::SemanticError("--semantic-fusion requires --semantic.");
+    }
 
     if (undistort && !cli.config_path) {
       throw rtslam::CalibrationError(
@@ -637,7 +688,7 @@ int main(int argc, char** argv) {
     rtslam::VideoPipeline pipeline(std::move(source));
 
     // Order: undistort → features → vo → mapping → loop → pose_graph →
-    // semantic → display.
+    // semantic → semantic_fusion → display.
     if (undistort) {
       pipeline.add_stage(
           std::make_shared<rtslam::UndistortStage>(config.camera));
@@ -705,6 +756,14 @@ int main(int argc, char** argv) {
       pipeline.add_stage(semantic_stage);
       std::cout << "Semantic segmentation enabled "
                    "(OpenCV DNN / ONNX; 2D only).\n";
+    }
+
+    if (semantic_fusion) {
+      auto fusion_stage = std::make_shared<rtslam::SemanticFusionStage>(
+          config.semantic, config.camera, mapping_stage);
+      pipeline.add_stage(fusion_stage);
+      std::cout << "Semantic MapPoint fusion enabled "
+                   "(2D mask → persistent MapPoint class votes).\n";
     }
 
     std::shared_ptr<rtslam::DisplayStage> display_stage;

@@ -384,6 +384,10 @@ struct SemanticConfig {
   double overlay_alpha = 0.45;
   bool draw_legend = true;
 
+  /// Stage 10: project MapPoints into the semantic mask and accumulate votes.
+  /// Requires --map as well. Off by default so Stages 1–9 stay unchanged.
+  bool fuse_map_points = false;
+
   int stats_interval = 30;
 
   void validate() const;

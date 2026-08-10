@@ -28,6 +28,7 @@ logic lives in the library.
 | `PoseGraphStage` | `rtslam/pose_graph_stage.hpp` | Builds/optimises graph on finish; exports raw/corrected trajectories. |
 | `SemanticMask` / helpers | `rtslam/semantic.hpp` | Class mask, letterbox, argmax, overlay (model-independent). |
 | `SemanticDnnBackend` / `SemanticStage` | `rtslam/semantic_*.hpp` | OpenCV DNN ONNX inference; publishes `Frame::semantic`. |
+| `SemanticFusionStage` / fusion helpers | `rtslam/semantic_fusion.hpp` | Project MapPoints → sample mask → class votes. |
 | `VideoPipeline` | `rtslam/video_pipeline.hpp` | Drives source and stages, collects `PipelineStats`. |
 | `PipelineConfig` | `rtslam/pipeline_config.hpp` | Camera through semantic settings. |
 | `ChessboardSpec` / `CalibrationCollector` / `CameraCalibrator` | `rtslam/camera_calibration.hpp` | Board geometry, diverse view collection, `calibrateCamera`. |
@@ -221,6 +222,24 @@ optional colour overlay on frame.image  (DisplayStage only shows the image)
 Requires OpenCV built with the `dnn` module and a local ONNX file (weights are
 gitignored). Default label list is ADE20K (`models/semantic/ade20k_labels.txt`).
 
+## Semantic MapPoint fusion flow (Stage 10)
+
+```
+valid MapPoints + Frame::pose_info + Frame::semantic
+   │
+   ▼
+project_world_to_image (reject behind camera / out of bounds)
+   │
+   ▼
+sample SemanticMask class id (reject invalid)
+   │
+   ▼
+MapPoint::add_semantic_observation → votes / winner / confidence
+```
+
+Optional (`--semantic-fusion`). Runs after `SemanticStage`. Does not change
+geometry or tracking.
+
 ## Error handling
 
 Construction validates and throws: `VideoSourceError`, `ConfigError`,
@@ -237,7 +256,7 @@ type and map failures to a message and a non-zero exit code.
 2. Add the source file to `rtslam_core` in `cpp/CMakeLists.txt`.
 3. Construct it in an application and call `pipeline.add_stage(...)`.
 
-Next planned stage: semantic 3D fusion (Stage 10).
+Next planned stage: semantic visualisation / map colouring (Stage 11).
 
 ## Configuration
 

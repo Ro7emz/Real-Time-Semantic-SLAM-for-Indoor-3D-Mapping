@@ -14,22 +14,79 @@ bool is_finite_point(const cv::Point3d& p) {
   return std::isfinite(p.x) && std::isfinite(p.y) && std::isfinite(p.z);
 }
 
-cv::Point2d project_point(const cv::Point3d& Xw, const CameraPose& pose,
-                          const cv::Mat& K) {
-  const cv::Mat R_cw = pose.R_world_camera.t();
-  const cv::Mat t_cw = -R_cw * pose.t_world_camera;
-  const cv::Mat X =
-      (cv::Mat_<double>(3, 1) << Xw.x, Xw.y, Xw.z);
+}  // namespace
+
+void MapPoint::add_semantic_observation(int class_id) {
+  if (class_id < 0) {
+    return;
+  }
+  ++semantic_votes[class_id];
+  ++semantic_observation_count;
+
+  int best_id = -1;
+  int best_votes = -1;
+  for (const auto& [cid, votes] : semantic_votes) {
+    if (votes > best_votes || (votes == best_votes && cid < best_id)) {
+      best_votes = votes;
+      best_id = cid;
+    }
+  }
+  semantic_class_id = best_id;
+  semantic_confidence =
+      semantic_observation_count > 0
+          ? static_cast<double>(best_votes) /
+                static_cast<double>(semantic_observation_count)
+          : 0.0;
+}
+
+ProjectResult project_world_to_image(const cv::Point3d& Xw,
+                                     const CameraPose& world_from_camera,
+                                     const cv::Mat& K, int image_width,
+                                     int image_height) {
+  ProjectResult result;
+  if (!world_from_camera.valid() || K.empty() || K.rows != 3 || K.cols != 3 ||
+      !is_finite_point(Xw)) {
+    return result;
+  }
+
+  const cv::Mat R_cw = world_from_camera.R_world_camera.t();
+  const cv::Mat t_cw = -R_cw * world_from_camera.t_world_camera;
+  const cv::Mat X = (cv::Mat_<double>(3, 1) << Xw.x, Xw.y, Xw.z);
   const cv::Mat Xc = R_cw * X + t_cw;
   const double z = Xc.at<double>(2, 0);
+  result.depth = z;
   if (!(z > 1e-9)) {
-    return {1e9, 1e9};
+    result.behind_camera = true;
+    return result;
   }
+
   const double u =
       K.at<double>(0, 0) * Xc.at<double>(0, 0) / z + K.at<double>(0, 2);
   const double v =
       K.at<double>(1, 1) * Xc.at<double>(1, 0) / z + K.at<double>(1, 2);
-  return {u, v};
+  result.uv = {u, v};
+
+  if (image_width > 0 && image_height > 0) {
+    if (!(u >= 0.0 && u < static_cast<double>(image_width) && v >= 0.0 &&
+          v < static_cast<double>(image_height))) {
+      result.out_of_bounds = true;
+      return result;
+    }
+  }
+
+  result.ok = std::isfinite(u) && std::isfinite(v);
+  return result;
+}
+
+namespace {
+
+cv::Point2d project_point(const cv::Point3d& Xw, const CameraPose& pose,
+                          const cv::Mat& K) {
+  const ProjectResult pr = project_world_to_image(Xw, pose, K, 0, 0);
+  if (!pr.ok) {
+    return {1e9, 1e9};
+  }
+  return pr.uv;
 }
 
 double ray_parallax_deg(const cv::Point3d& Xw, const CameraPose& pose_a,
@@ -441,16 +498,19 @@ void write_map_csv(const std::filesystem::path& path, const SparseMap& map) {
                        "' for writing.");
   }
 
-  out << "# Stage 5 sparse map CSV\n"
+  out << "# Stage 5/10 sparse map CSV\n"
       << "# Coordinates are unit-step / direction-only diagnostic units "
          "(NOT metres).\n"
       << "id,x,y,z,observation_count,valid,first_frame,last_frame,"
-         "mean_reproj_error_px\n";
+         "mean_reproj_error_px,semantic_class_id,semantic_observation_count,"
+         "semantic_confidence\n";
   for (const MapPoint& p : map.points()) {
     out << p.id << ',' << p.position.x << ',' << p.position.y << ','
         << p.position.z << ',' << p.observation_count << ','
         << (p.valid ? 1 : 0) << ',' << p.first_frame << ',' << p.last_frame
-        << ',' << p.mean_reproj_error_px << '\n';
+        << ',' << p.mean_reproj_error_px << ',' << p.semantic_class_id << ','
+        << p.semantic_observation_count << ',' << p.semantic_confidence
+        << '\n';
   }
 }
 

@@ -35,6 +35,31 @@ struct MapPoint {
   std::int64_t last_frame = -1;
   double mean_reproj_error_px = 0.0;
   std::vector<MapObservation> observations;
+
+  /// Stage 10: multi-view semantic class votes (class_id → count).
+  std::unordered_map<int, int> semantic_votes;
+  /// Total accepted semantic observations (sum of votes).
+  int semantic_observation_count = 0;
+  /// Winning class id (-1 if none).
+  int semantic_class_id = -1;
+  /// winning_votes / semantic_observation_count (0 when no observations).
+  double semantic_confidence = 0.0;
+
+  [[nodiscard]] bool has_semantic_label() const noexcept {
+    return semantic_observation_count > 0 && semantic_class_id >= 0;
+  }
+
+  /// Accumulates one class vote and refreshes winner / confidence.
+  void add_semantic_observation(int class_id);
+};
+
+/// Result of projecting a world MapPoint into an image.
+struct ProjectResult {
+  bool ok = false;
+  bool behind_camera = false;
+  bool out_of_bounds = false;
+  cv::Point2d uv{0.0, 0.0};
+  double depth = 0.0;
 };
 
 struct TriangulationResult {
@@ -101,6 +126,13 @@ class SparseMap {
 /// camera-to-world pose (same convention as Stage 4).
 [[nodiscard]] cv::Mat projection_matrix(const CameraPose& world_from_camera,
                                         const cv::Mat& K);
+
+/// Projects a world point into the image using the Stage 4 pose convention.
+/// Rejects points behind the camera (depth <= 0) and, when image_width/height
+/// are > 0, projections outside [0, width) × [0, height).
+[[nodiscard]] ProjectResult project_world_to_image(
+    const cv::Point3d& Xw, const CameraPose& world_from_camera,
+    const cv::Mat& K, int image_width = 0, int image_height = 0);
 
 /// Triangulates one correspondence with basic validation.
 [[nodiscard]] TriangulationResult triangulate_and_validate(

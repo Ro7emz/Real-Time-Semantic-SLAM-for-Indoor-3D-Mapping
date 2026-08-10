@@ -606,6 +606,8 @@ PipelineConfig PipelineConfig::load(const std::filesystem::path& path) {
         read_double(sem, "overlay_alpha", config.semantic.overlay_alpha);
     config.semantic.draw_legend =
         read_bool(sem, "draw_legend", config.semantic.draw_legend);
+    config.semantic.fuse_map_points =
+        read_bool(sem, "fuse_map_points", config.semantic.fuse_map_points);
     config.semantic.stats_interval =
         read_int(sem, "stats_interval", config.semantic.stats_interval);
   }
@@ -819,7 +821,8 @@ void PipelineConfig::save(const std::filesystem::path& path) const {
      << semantic.inference_interval << "draw_semantic"
      << (semantic.draw_semantic ? 1 : 0) << "overlay_alpha"
      << semantic.overlay_alpha << "draw_legend"
-     << (semantic.draw_legend ? 1 : 0) << "stats_interval"
+     << (semantic.draw_legend ? 1 : 0) << "fuse_map_points"
+     << (semantic.fuse_map_points ? 1 : 0) << "stats_interval"
      << semantic.stats_interval << "}";
 }
 

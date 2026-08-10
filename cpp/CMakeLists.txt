@@ -53,6 +53,7 @@ add_library(rtslam_core STATIC
     src/semantic.cpp
     src/semantic_dnn.cpp
     src/semantic_stage.cpp
+    src/semantic_fusion.cpp
 )
 
 target_include_directories(rtslam_core
@@ -123,5 +124,12 @@ if(RTSLAM_BUILD_TESTS)
     target_compile_options(stage9_tests PRIVATE ${RTSLAM_WARNING_FLAGS})
     add_test(NAME stage9_tests COMMAND stage9_tests)
     set_tests_properties(stage9_tests PROPERTIES
+        WORKING_DIRECTORY ${CMAKE_SOURCE_DIR})
+
+    add_executable(stage10_tests tests/stage10_tests.cpp)
+    target_link_libraries(stage10_tests PRIVATE rtslam_core)
+    target_compile_options(stage10_tests PRIVATE ${RTSLAM_WARNING_FLAGS})
+    add_test(NAME stage10_tests COMMAND stage10_tests)
+    set_tests_properties(stage10_tests PROPERTIES
         WORKING_DIRECTORY ${CMAKE_SOURCE_DIR})
 endif()
