@@ -22,21 +22,24 @@ logic lives in the library.
 | `VisualOdometryStage` | `rtslam/visual_odometry_stage.hpp` | Tracking state, unit-step accumulation, CSV export, overlay; publishes `FramePoseInfo`. |
 | `MapPoint` / `SparseMap` | `rtslam/sparse_map.hpp` | Persistent landmarks with multi-frame observations; PLY/CSV export. |
 | `MappingStage` | `rtslam/mapping_stage.hpp` | Triangulates new landmarks; tracks/reuses existing ones via Stage 3 indices. |
-| `LoopKeyframe` / `LoopConstraint` | `rtslam/loop_closure.hpp` | Keyframe DB + verified loop edges (no pose-graph solve yet). |
+| `LoopKeyframe` / `LoopConstraint` | `rtslam/loop_closure.hpp` | Keyframe DB + verified loop edges. |
 | `LoopClosureDetector` / `LoopClosureStage` | `rtslam/loop_closure*.hpp` | Descriptor candidates + E/F geometric verify on VO keyframes. |
+| `PoseGraph` / `PoseGraphOptimizer` | `rtslam/pose_graph.hpp` | SE(3) pose graph + Gauss-Newton correction (no BA). |
+| `PoseGraphStage` | `rtslam/pose_graph_stage.hpp` | Builds/optimises graph on finish; exports raw/corrected trajectories. |
 | `VideoPipeline` | `rtslam/video_pipeline.hpp` | Drives source and stages, collects `PipelineStats`. |
-| `PipelineConfig` | `rtslam/pipeline_config.hpp` | Camera, video, features, VO, mapping, and loop settings. |
+| `PipelineConfig` | `rtslam/pipeline_config.hpp` | Camera, video, features, VO, mapping, loop, and pose-graph settings. |
 | `ChessboardSpec` / `CalibrationCollector` / `CameraCalibrator` | `rtslam/camera_calibration.hpp` | Board geometry, diverse view collection, `calibrateCamera`. |
 
 ## Data flow
 
 ```
-VideoSource ──Frame──> [Undistort?] ──> [Features?] ──> [VO?] ──> [Mapping?] ──> [Loop?] ──> [Display?]
-                              │              │             │           │            │
-                              │              └── FrameCorrespondences  │            │
-                              └── was_undistorted / calib              └── SparseMap │
-                                                     └── FramePoseInfo               │
-                                                              FrameFeatures ─────────┘
+VideoSource ──Frame──> [Undistort?] ──> [Features?] ──> [VO?] ──> [Mapping?] ──> [Loop?] ──> [PoseGraph?] ──> [Display?]
+                              │              │             │           │            │              │
+                              │              └── FrameCorrespondences  │            │              │
+                              └── was_undistorted / calib              └── SparseMap │              │
+                                                     └── FramePoseInfo               │              │
+                                                              FrameFeatures ─────────┘              │
+                                                                   LoopConstraint ──────────────────┘
 ```
 
 `VideoPipeline::run` calls `on_start` once per stage, then for every frame
@@ -169,18 +172,45 @@ Descriptor match (Hamming KNN + ratio + mutual/unique)
 Geometric verify: findEssentialMat + recoverPose  (or F-RANSAC fallback)
         │
         ▼
-LoopConstraintStore (duplicate pair suppressed)  — no pose-graph solve yet
+LoopConstraintStore (duplicate pair suppressed)
+        │
+        ▼
+PoseGraphStage (on_finish): odometry edges + loop edges → Gauss-Newton SE(3)
+        │
+        ▼
+Corrected keyframe poses + raw/corrected trajectory CSV (+ optional map warp)
 ```
 
-Loop closure requires `--vo` (and therefore features). It is disabled by
-default. Accepted constraints are stored for a later pose-graph stage.
+Loop closure requires `--vo`. Pose-graph requires `--loop`. Both are disabled by
+default. Accepted constraints are stored during the run; optimisation happens
+once at the end.
+
+## Pose-graph flow (Stage 8)
+
+```
+LoopKeyframeDatabase + LoopConstraintStore
+        │
+        ▼
+Nodes = keyframes (first fixed); odometry edges = consecutive relatives
+Loop edges = Stage 7 essential R,t (translation scaled to VO magnitude)
+        │
+        ▼
+Internal Gauss-Newton on SE(3) residuals (OpenCV Mats only; no new deps)
+        │
+        ▼
+Update keyframe poses; export trajectories; optional map point transform
+```
+
+Scale remains unit-step / diagnostic — not metres. This is global pose
+correction, not full bundle adjustment.
 
 ## Error handling
 
 Construction validates and throws: `VideoSourceError`, `ConfigError`,
 `CalibrationError`, `FeatureConfigError`, `VisualOdometryConfigError`,
 `VisualOdometryError`, `MappingConfigError`, `MappingError`,
-`LoopClosureConfigError`, `LoopClosureError`. Steady-state
+`LoopClosureConfigError`, `LoopClosureError`, `PoseGraphConfigError`,
+`PoseGraphError`. Steady-state
 `VideoSource::read` returns `false` at end of stream. Applications catch by
 type and map failures to a message and a non-zero exit code.
 
@@ -190,14 +220,14 @@ type and map failures to a message and a non-zero exit code.
 2. Add the source file to `rtslam_core` in `cpp/CMakeLists.txt`.
 3. Construct it in an application and call `pipeline.add_stage(...)`.
 
-Next planned stage: pose-graph optimisation using stored `LoopConstraint`s
-(Stage 8), then semantic / object stages.
+Next planned stage: semantic / object mapping (Stage 9), plus later BA and
+performance work.
 
 ## Configuration
 
 Settings resolve in one direction: built-in defaults, then the file given with
 `--config`, then command line flags. `config/default.yaml` stays uncalibrated
-and keeps `features.enabled`, `vo.enabled`, `mapping.enabled`, and
-`loop.enabled` at `0` on purpose. Real intrinsics come from
-`camera_calibration` output (gitignored). Feature matching, VO, mapping, and
-loop detection are opt-in.
+and keeps `features.enabled`, `vo.enabled`, `mapping.enabled`, `loop.enabled`,
+and `pose_graph.enabled` at `0` on purpose. Real intrinsics come from
+`camera_calibration` output (gitignored). Feature matching, VO, mapping, loop
+detection, and pose-graph optimisation are opt-in.

@@ -1,6 +1,7 @@
-// Video pipeline application (stages 1-7): decode, optional undistort,
+// Video pipeline application (stages 1-8): decode, optional undistort,
 // optional ORB feature matching, optional calibrated monocular VO, optional
-// sparse mapping, optional loop-closure detection, optional display.
+// sparse mapping, optional loop-closure detection, optional pose-graph
+// optimisation, optional display.
 
 #include <cstdlib>
 #include <exception>
@@ -22,6 +23,7 @@
 #include "rtslam/loop_closure_stage.hpp"
 #include "rtslam/mapping_stage.hpp"
 #include "rtslam/pipeline_config.hpp"
+#include "rtslam/pose_graph_stage.hpp"
 #include "rtslam/undistort_stage.hpp"
 #include "rtslam/video_pipeline.hpp"
 #include "rtslam/video_source.hpp"
@@ -38,6 +40,7 @@ struct CommandLine {
   std::optional<bool> vo;
   std::optional<bool> mapping;
   std::optional<bool> loop;
+  std::optional<bool> pose_graph;
   std::optional<bool> draw_keypoints;
   std::optional<bool> draw_matches;
   std::optional<bool> draw_trajectory;
@@ -58,6 +61,8 @@ struct CommandLine {
   std::optional<int> loop_min_separation;
   std::optional<int> loop_min_matches;
   std::optional<int> loop_min_inliers;
+  std::optional<int> pose_graph_max_iterations;
+  std::optional<double> pose_graph_convergence;
   bool help = false;
 };
 
@@ -68,7 +73,7 @@ class UsageError : public std::runtime_error {
 };
 
 void print_usage(std::ostream& out, std::string_view program) {
-  out << "Real-Time Semantic SLAM :: video pipeline (stages 1-7)\n\n"
+  out << "Real-Time Semantic SLAM :: video pipeline (stages 1-8)\n\n"
       << "Usage:\n"
       << "  " << program << " <video-path> [options]\n\n"
       << "Options:\n"
@@ -90,6 +95,12 @@ void print_usage(std::ostream& out, std::string_view program) {
       << "  --loop                 Enable loop-closure detection (implies "
          "--vo).\n"
       << "  --no-loop              Force loop closure off (default).\n"
+      << "  --pose-graph           Enable pose-graph optimisation (implies "
+         "--loop).\n"
+      << "  --no-pose-graph        Force pose-graph off (default).\n"
+      << "  --pose-graph-max-iterations <n>  Gauss-Newton iteration limit.\n"
+      << "  --pose-graph-convergence <eps>  Relative error convergence "
+         "threshold.\n"
       << "  --loop-min-separation <n>  Min keyframe gap for loop candidates.\n"
       << "  --loop-min-matches <n> Minimum descriptor matches for a candidate.\n"
       << "  --loop-min-inliers <n> Minimum geometric inliers to accept a loop.\n"
@@ -120,14 +131,14 @@ void print_usage(std::ostream& out, std::string_view program) {
       << "Notes:\n"
       << "  VO/map coordinates are unit-step / direction-only diagnostic — "
          "NOT metres.\n"
-      << "  --loop detects and verifies closures; it does not yet correct the "
-         "trajectory.\n"
-      << "  Stages 1-6 stay unchanged when --loop is omitted.\n\n"
+      << "  --loop detects/verifies closures; --pose-graph corrects keyframe "
+         "poses (no full BA).\n"
+      << "  Stages 1-7 stay unchanged when --pose-graph is omitted.\n\n"
       << "Examples:\n"
       << "  " << program << " data/raw/apartment_walk.mp4\n"
       << "  " << program
       << " data/raw/room.mp4 --config config/camera_calib.yaml --undistort "
-         "--vo --map --loop --display\n";
+         "--vo --map --loop --pose-graph --display\n";
 }
 
 std::string require_value(const std::vector<std::string>& args, std::size_t i,
@@ -198,6 +209,10 @@ CommandLine parse_command_line(const std::vector<std::string>& args) {
       cli.loop = true;
     } else if (arg == "--no-loop") {
       cli.loop = false;
+    } else if (arg == "--pose-graph") {
+      cli.pose_graph = true;
+    } else if (arg == "--no-pose-graph") {
+      cli.pose_graph = false;
     } else if (arg == "--draw-map") {
       cli.draw_map = true;
       cli.mapping = true;
@@ -235,6 +250,14 @@ CommandLine parse_command_line(const std::vector<std::string>& args) {
       ++i;
     } else if (arg == "--loop-min-inliers") {
       cli.loop_min_inliers = parse_int(require_value(args, i, arg), arg);
+      ++i;
+    } else if (arg == "--pose-graph-max-iterations") {
+      cli.pose_graph_max_iterations =
+          parse_int(require_value(args, i, arg), arg);
+      ++i;
+    } else if (arg == "--pose-graph-convergence") {
+      cli.pose_graph_convergence =
+          parse_double(require_value(args, i, arg), arg);
       ++i;
     } else if (arg == "--max-frames") {
       const int value = parse_int(require_value(args, i, arg), arg);
@@ -408,6 +431,7 @@ int main(int argc, char** argv) {
     bool vo = cli.vo.value_or(config.vo.enabled);
     bool mapping = cli.mapping.value_or(config.mapping.enabled);
     bool loop = cli.loop.value_or(config.loop.enabled);
+    bool pose_graph = cli.pose_graph.value_or(config.pose_graph.enabled);
     const double scale = cli.scale.value_or(config.video.display_scale);
     const int max_frames = cli.max_frames.value_or(config.video.max_frames);
 
@@ -469,8 +493,21 @@ int main(int argc, char** argv) {
     if (cli.loop_min_inliers) {
       config.loop.min_geometric_inliers = *cli.loop_min_inliers;
     }
+    if (cli.pose_graph_max_iterations) {
+      config.pose_graph.max_iterations = *cli.pose_graph_max_iterations;
+    }
+    if (cli.pose_graph_convergence) {
+      config.pose_graph.convergence_threshold = *cli.pose_graph_convergence;
+    }
 
-    // --map / --loop imply --vo; --vo implies features.
+    // --pose-graph implies --loop; --map/--loop imply --vo; --vo implies features.
+    if (pose_graph) {
+      if (cli.loop && !*cli.loop) {
+        throw rtslam::PoseGraphError(
+            "--pose-graph requires loop closure; remove --no-loop.");
+      }
+      loop = true;
+    }
     if (mapping) {
       if (cli.vo && !*cli.vo) {
         throw rtslam::MappingError(
@@ -497,10 +534,12 @@ int main(int argc, char** argv) {
     config.vo.enabled = vo;
     config.mapping.enabled = mapping;
     config.loop.enabled = loop;
+    config.pose_graph.enabled = pose_graph;
     config.features.validate();
     config.vo.validate();
     config.mapping.validate();
     config.loop.validate();
+    config.pose_graph.validate();
 
     if (undistort && !cli.config_path) {
       throw rtslam::CalibrationError(
@@ -531,6 +570,9 @@ int main(int argc, char** argv) {
     if (loop && !vo) {
       throw rtslam::LoopClosureError("--loop requires --vo.");
     }
+    if (pose_graph && !loop) {
+      throw rtslam::PoseGraphError("--pose-graph requires --loop.");
+    }
 
     rtslam::VideoSource source(cli.video_path);
     print_video_info(source);
@@ -542,7 +584,7 @@ int main(int argc, char** argv) {
     const double container_fps = source.metadata().fps;
     rtslam::VideoPipeline pipeline(std::move(source));
 
-    // Order: undistort → features → vo → mapping → loop → display.
+    // Order: undistort → features → vo → mapping → loop → pose_graph → display.
     if (undistort) {
       pipeline.add_stage(
           std::make_shared<rtslam::UndistortStage>(config.camera));
@@ -591,7 +633,16 @@ int main(int argc, char** argv) {
           config.loop, config.features, cam);
       pipeline.add_stage(loop_stage);
       std::cout << "Loop closure detection enabled "
-                   "(verify only; no pose-graph correction yet).\n";
+                   "(geometric verify; pose-graph is separate).\n";
+    }
+
+    std::shared_ptr<rtslam::PoseGraphStage> pose_graph_stage;
+    if (pose_graph) {
+      pose_graph_stage = std::make_shared<rtslam::PoseGraphStage>(
+          config.pose_graph, loop_stage, mapping_stage);
+      pipeline.add_stage(pose_graph_stage);
+      std::cout << "Pose-graph optimisation enabled "
+                   "(corrects keyframe poses; no full BA).\n";
     }
 
     std::shared_ptr<rtslam::DisplayStage> display_stage;
@@ -646,6 +697,12 @@ int main(int argc, char** argv) {
     return EXIT_FAILURE;
   } catch (const rtslam::LoopClosureError& e) {
     std::cerr << "Loop closure error: " << e.what() << '\n';
+    return EXIT_FAILURE;
+  } catch (const rtslam::PoseGraphConfigError& e) {
+    std::cerr << "Pose-graph configuration error: " << e.what() << '\n';
+    return EXIT_FAILURE;
+  } catch (const rtslam::PoseGraphError& e) {
+    std::cerr << "Pose-graph error: " << e.what() << '\n';
     return EXIT_FAILURE;
   } catch (const rtslam::CalibrationError& e) {
     std::cerr << "Calibration error: " << e.what() << '\n';

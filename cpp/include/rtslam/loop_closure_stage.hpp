@@ -38,6 +38,7 @@ class LoopClosureStage final : public FrameProcessor {
   [[nodiscard]] const LoopKeyframeDatabase& database() const noexcept {
     return database_;
   }
+  [[nodiscard]] LoopKeyframeDatabase& database() noexcept { return database_; }
   [[nodiscard]] const LoopConstraintStore& constraints() const noexcept {
     return constraints_;
   }

@@ -63,6 +63,8 @@ class SparseMap {
     return points_;
   }
 
+  [[nodiscard]] std::vector<MapPoint>& points() noexcept { return points_; }
+
   [[nodiscard]] std::size_t size() const noexcept { return points_.size(); }
 
   [[nodiscard]] std::size_t valid_count() const noexcept;

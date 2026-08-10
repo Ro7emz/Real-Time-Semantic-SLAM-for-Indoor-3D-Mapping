@@ -41,14 +41,17 @@ class MappingStage final : public FrameProcessor {
   void on_finish() override;
 
   [[nodiscard]] const SparseMap& map() const noexcept { return map_; }
+  [[nodiscard]] SparseMap& map() noexcept { return map_; }
   [[nodiscard]] const MappingRunStats& totals() const noexcept {
     return totals_;
   }
 
+  /// Re-exports the current map to the configured output path.
+  void export_map() const;
+
  private:
   void draw_overlay(Frame& frame) const;
   void print_stats(std::int64_t frame_index, bool force) const;
-  void export_map() const;
 
   MappingConfig config_;
   CameraConfig camera_;

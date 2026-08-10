@@ -90,19 +90,28 @@ Deliverables: extended `SparseMap` / `MappingStage`, Stage 6 tests.
 - Geometric verification via essential-matrix (calibrated) or fundamental-
   matrix RANSAC; descriptor similarity alone is never enough.
 - Persistent `LoopConstraint` store with duplicate-pair suppression.
-- Does **not** run pose-graph optimisation or correct the trajectory.
+- Pose-graph optimisation is Stage 8 (separate opt-in).
 
 Deliverables: `LoopClosureDetector`, `LoopClosureStage`, Stage 7 tests with a
 deterministic synthetic revisit smoke.
 
-## Stage 8 — Pose-graph correction and SLAM refinement
+## Stage 8 — Pose-graph optimisation (implemented)
 
-- Apply accepted loop constraints in a pose graph to correct drift.
-- Local bundle adjustment / multi-view landmark refinement as needed.
-- Profiling and performance work once the geometric pipeline is closed.
+- Builds a keyframe pose graph from Stage 7 loop-detection keyframes.
+- Sequential odometry edges from consecutive VO keyframe poses.
+- Loop edges from accepted Stage 7 `LoopConstraint`s (essential R,t; translation
+  re-scaled to match VO relative magnitude).
+- Lightweight internal Gauss-Newton SE(3) optimiser (no new dependency).
+- Anchors the first keyframe; writes raw/corrected trajectory CSVs.
+- Optionally transforms sparse map points after pose correction.
+- Does **not** run full bundle adjustment.
+
+Deliverables: `PoseGraph`, `PoseGraphOptimizer`, `PoseGraphStage`, Stage 8 tests
+with a deterministic synthetic drift/closure smoke.
 
 ## Stage 9 — Semantic mapping (Python object detection + fusion)
 
 - Detection of indoor objects on sampled frames; multi-object tracking.
 - Association of 2D detections with map geometry; class voting.
 - Semantic map export. Deep learning stays on the Python side.
+- Later: local BA / multi-view refinement and performance work.

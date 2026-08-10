@@ -130,3 +130,14 @@ loop:
    essential_ransac_confidence: 0.999
    prefer_essential: 1
    stats_interval: 30
+
+pose_graph:
+   # Pose-graph optimisation over VO keyframes + Stage 7 loop edges.
+   # Default off. Implies --loop. Corrects keyframe poses; not full BA.
+   # Overridden by --pose-graph / --no-pose-graph.
+   enabled: 0
+   max_iterations: 30
+   convergence_threshold: 1.0e-6
+   loop_edge_weight: 1.0
+   trajectory_output: ""
+   update_map: 1

@@ -285,6 +285,22 @@ void LoopClosureConfig::validate() const {
   }
 }
 
+void PoseGraphConfig::validate() const {
+  if (max_iterations < 1) {
+    throw PoseGraphConfigError(
+        "pose_graph.max_iterations must be at least 1.");
+  }
+  if (!(convergence_threshold > 0.0) || !std::isfinite(convergence_threshold)) {
+    throw PoseGraphConfigError(
+        "pose_graph.convergence_threshold must be a finite value greater than "
+        "0.");
+  }
+  if (!(loop_edge_weight > 0.0) || !std::isfinite(loop_edge_weight)) {
+    throw PoseGraphConfigError(
+        "pose_graph.loop_edge_weight must be a finite value greater than 0.");
+  }
+}
+
 void CameraConfig::validate_calibrated() const {
   if (!is_calibrated()) {
     throw CalibrationError(
@@ -515,6 +531,21 @@ PipelineConfig PipelineConfig::load(const std::filesystem::path& path) {
         read_int(loop, "stats_interval", config.loop.stats_interval);
   }
 
+  if (const cv::FileNode pg = fs["pose_graph"]; !pg.empty()) {
+    config.pose_graph.enabled =
+        read_bool(pg, "enabled", config.pose_graph.enabled);
+    config.pose_graph.max_iterations =
+        read_int(pg, "max_iterations", config.pose_graph.max_iterations);
+    config.pose_graph.convergence_threshold = read_double(
+        pg, "convergence_threshold", config.pose_graph.convergence_threshold);
+    config.pose_graph.loop_edge_weight = read_double(
+        pg, "loop_edge_weight", config.pose_graph.loop_edge_weight);
+    config.pose_graph.trajectory_output = read_string(
+        pg, "trajectory_output", config.pose_graph.trajectory_output);
+    config.pose_graph.update_map =
+        read_bool(pg, "update_map", config.pose_graph.update_map);
+  }
+
   if (!(config.video.display_scale > 0.0)) {
     throw ConfigError("video.display_scale must be greater than 0 in '" +
                       path.string() + "'.");
@@ -550,6 +581,13 @@ PipelineConfig PipelineConfig::load(const std::filesystem::path& path) {
   } catch (const LoopClosureConfigError& e) {
     throw ConfigError(std::string("Invalid loop section in '") + path.string() +
                       "': " + e.what());
+  }
+
+  try {
+    config.pose_graph.validate();
+  } catch (const PoseGraphConfigError& e) {
+    throw ConfigError(std::string("Invalid pose_graph section in '") +
+                      path.string() + "': " + e.what());
   }
 
   // Partially filled intrinsics are a configuration error; fully empty
@@ -687,6 +725,15 @@ void PipelineConfig::save(const std::filesystem::path& path) const {
      << "essential_ransac_confidence" << loop.essential_ransac_confidence
      << "prefer_essential" << (loop.prefer_essential ? 1 : 0)
      << "stats_interval" << loop.stats_interval << "}";
+
+  fs << "pose_graph"
+     << "{"
+     << "enabled" << (pose_graph.enabled ? 1 : 0) << "max_iterations"
+     << pose_graph.max_iterations << "convergence_threshold"
+     << pose_graph.convergence_threshold << "loop_edge_weight"
+     << pose_graph.loop_edge_weight << "trajectory_output"
+     << pose_graph.trajectory_output << "update_map"
+     << (pose_graph.update_map ? 1 : 0) << "}";
 }
 
 }  // namespace rtslam

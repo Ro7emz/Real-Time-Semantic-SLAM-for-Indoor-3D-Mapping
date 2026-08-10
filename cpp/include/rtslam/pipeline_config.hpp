@@ -298,6 +298,44 @@ struct LoopClosureConfig {
   void validate() const;
 };
 
+/// Thrown when pose-graph settings are invalid.
+class PoseGraphConfigError : public std::runtime_error {
+ public:
+  explicit PoseGraphConfigError(const std::string& message)
+      : std::runtime_error(message) {}
+};
+
+/// Thrown by pose-graph stages when runtime preconditions fail.
+class PoseGraphError : public std::runtime_error {
+ public:
+  explicit PoseGraphError(const std::string& message)
+      : std::runtime_error(message) {}
+};
+
+/// Pose-graph optimisation settings. Disabled by default. Requires loop
+/// closure (and therefore VO). Corrects keyframe poses; not full BA.
+struct PoseGraphConfig {
+  bool enabled = false;
+
+  /// Maximum Gauss-Newton iterations.
+  int max_iterations = 30;
+
+  /// Stop when relative error decrease falls below this.
+  double convergence_threshold = 1e-6;
+
+  /// Relative weight of loop edges vs odometry (after scale alignment).
+  double loop_edge_weight = 1.0;
+
+  /// Empty uses outputs/trajectories/pose_graph_raw.csv and
+  /// pose_graph_corrected.csv when optimisation runs.
+  std::string trajectory_output;
+
+  /// If true and mapping is available, rewrite the map after pose correction.
+  bool update_map = true;
+
+  void validate() const;
+};
+
 /// Root configuration object. Defaults are usable without any file on disk.
 struct PipelineConfig {
   CameraConfig camera;
@@ -306,6 +344,7 @@ struct PipelineConfig {
   VisualOdometryConfig vo;
   MappingConfig mapping;
   LoopClosureConfig loop;
+  PoseGraphConfig pose_graph;
 
   /// Reads a configuration file in OpenCV FileStorage format (YAML or XML).
   /// Missing keys keep their default value.

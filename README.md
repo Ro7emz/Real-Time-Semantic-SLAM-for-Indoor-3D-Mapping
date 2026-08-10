@@ -8,10 +8,10 @@ objects, and places those objects into the map.
 C++ handles the classical computer vision and SLAM core, where per-frame latency
 matters. Python handles deep learning, experimentation and evaluation.
 
-**Status: stage 7 of 9.** Video pipeline through sparse mapping with
-landmark tracking and loop-closure *detection* are implemented. Pose-graph
-correction, bundle adjustment and object detection are not implemented yet —
-see [docs/ROADMAP.md](docs/ROADMAP.md).
+**Status: stage 8 of 9.** Video pipeline through sparse mapping, loop-closure
+detection, and pose-graph *optimisation* are implemented. Full bundle
+adjustment and object/semantic mapping are not implemented yet — see
+[docs/ROADMAP.md](docs/ROADMAP.md).
 
 Stage 2 was verified with synthetic tests and with one real phone-camera
 setup (chessboard capture, calibration YAML load, resolution-matched
@@ -156,11 +156,15 @@ Options:
 | `--map` | Enable sparse 3D mapping (implies `--vo`). |
 | `--map-output <path>` | PLY path for the sparse map (mapping only). |
 | `--draw-map` | Overlay map point count (implies `--map`). |
-| `--loop` | Enable loop-closure detection (implies `--vo`). Detects/verifies only — no pose-graph correction yet. |
+| `--loop` | Enable loop-closure detection (implies `--vo`). Detects/verifies closures. |
 | `--no-loop` | Force loop closure off (default). |
 | `--loop-min-separation <n>` | Min keyframe gap for loop candidates. |
 | `--loop-min-matches <n>` | Min descriptor matches for a candidate. |
 | `--loop-min-inliers <n>` | Min geometric inliers to accept a loop. |
+| `--pose-graph` | Enable pose-graph optimisation (implies `--loop`). Corrects keyframe poses; not full BA. |
+| `--no-pose-graph` | Force pose-graph off (default). |
+| `--pose-graph-max-iterations <n>` | Gauss-Newton iteration limit. |
+| `--pose-graph-convergence <eps>` | Relative error convergence threshold. |
 | `--trajectory-output <path>` | CSV path for the diagnostic trajectory (VO only). |
 | `--draw-trajectory` | Overlay top-down unit-step X–Z path (implies `--vo`). |
 | `-h`, `--help` | Show usage. |
@@ -487,6 +491,41 @@ ctest --test-dir build --output-on-failure
 .\build\bin\stage7_tests.exe
 ```
 
+## Pose-graph optimisation (stage 8)
+
+Stage 8 builds a keyframe **pose graph** from Stage 7 data and runs a
+lightweight SE(3) Gauss-Newton solve to correct drift when loop edges exist.
+It does **not** perform full bundle adjustment.
+
+### Concepts
+
+- Nodes are loop-detection keyframes (camera-to-world), with the first fixed.
+- Odometry edges come from consecutive keyframe VO relatives.
+- Loop edges reuse Stage 7 essential `R,t` (translation scaled to the VO
+  relative magnitude so monocular unit-step scale stays consistent).
+- After optimisation: keyframe poses updated, raw/corrected trajectory CSVs
+  under `outputs/trajectories/`, optional sparse-map point transform.
+
+### Run
+
+```powershell
+.\build\bin\video_pipeline.exe data\raw\synthetic_walk.mp4 `
+    --config config\camera_calib.yaml --undistort `
+    --vo --loop --pose-graph --display --max-frames 300
+```
+
+`--pose-graph` implies `--loop` (and therefore `--vo`). Off by default.
+Deterministic drift/closure behaviour is covered by `stage8_tests` (independent
+of `synthetic_walk`).
+
+### Tests
+
+```powershell
+.\scripts\build_cpp.ps1
+ctest --test-dir build --output-on-failure
+.\build\bin\stage8_tests.exe
+```
+
 ## Configuration
 
 `config/default.yaml` is a documented sample. Its `camera` intrinsics stay at
@@ -495,14 +534,14 @@ zero — do not invent fake values there. Run `camera_calibration` and point
 is a local artifact). The `video` section controls display and undistort; the
 `features` section controls ORB matching; the `vo` section controls visual
 odometry; the `mapping` section controls sparse triangulation; the `loop`
-section controls loop-closure detection (all off by default). Command line
-flags override file values. Copy machine-specific settings to
-`config/local.yaml` (git-ignored). Loaded calibration numerical intrinsics are
-not printed to the console.
+section controls loop-closure detection; the `pose_graph` section controls
+pose-graph optimisation (all off by default). Command line flags override file
+values. Copy machine-specific settings to `config/local.yaml` (git-ignored).
+Loaded calibration numerical intrinsics are not printed to the console.
 
 ## Python environment
 
-Not needed for stages 1–7. When the deep learning stages start:
+Not needed for stages 1–8. When the deep learning stages start:
 
 ```bash
 python -m venv .venv
@@ -520,8 +559,8 @@ pip install -r python/requirements.txt
 5. **Sparse 3D mapping** — triangulated map points, PLY/CSV export.
 6. **Landmark tracking** — multi-frame observations on the same MapPoint.
 7. **Loop closure detection** — keyframe DB, candidate retrieval, geometric verify.
-8. **Pose-graph / SLAM refinement** — apply loop constraints; later BA / objects.
-9. **Semantic mapping / performance** — object fusion, profiling, real-time targets.
+8. **Pose-graph optimisation** — apply loop constraints; correct keyframe poses.
+9. **Semantic mapping / performance** — object fusion, BA, profiling.
 
 [docs/ROADMAP.md](docs/ROADMAP.md) describes each stage in detail;
 [docs/architecture.md](docs/architecture.md) covers the C++ design and how to add

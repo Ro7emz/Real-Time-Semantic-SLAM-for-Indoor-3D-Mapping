@@ -48,6 +48,8 @@ add_library(rtslam_core STATIC
     src/mapping_stage.cpp
     src/loop_closure.cpp
     src/loop_closure_stage.cpp
+    src/pose_graph.cpp
+    src/pose_graph_stage.cpp
 )
 
 target_include_directories(rtslam_core
@@ -107,4 +109,9 @@ if(RTSLAM_BUILD_TESTS)
     target_link_libraries(stage7_tests PRIVATE rtslam_core)
     target_compile_options(stage7_tests PRIVATE ${RTSLAM_WARNING_FLAGS})
     add_test(NAME stage7_tests COMMAND stage7_tests)
+
+    add_executable(stage8_tests tests/stage8_tests.cpp)
+    target_link_libraries(stage8_tests PRIVATE rtslam_core)
+    target_compile_options(stage8_tests PRIVATE ${RTSLAM_WARNING_FLAGS})
+    add_test(NAME stage8_tests COMMAND stage8_tests)
 endif()

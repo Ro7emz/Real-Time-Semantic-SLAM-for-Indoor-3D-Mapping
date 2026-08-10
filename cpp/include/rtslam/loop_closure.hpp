@@ -62,6 +62,10 @@ class LoopKeyframeDatabase {
     return keyframes_;
   }
 
+  [[nodiscard]] std::vector<LoopKeyframe>& keyframes() noexcept {
+    return keyframes_;
+  }
+
   [[nodiscard]] const LoopKeyframe* find(std::int64_t id) const;
 
   /// Appends a keyframe and assigns a monotonic id. Returns the id.
