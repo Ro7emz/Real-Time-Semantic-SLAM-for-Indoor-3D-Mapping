@@ -1,23 +1,48 @@
 # Real-Time Semantic SLAM for Indoor 3D Mapping
 
-A system that takes a video recorded while walking through a house and produces a
-3D map of the interior annotated with the objects it contains. It estimates the
-camera trajectory, builds the map, closes loops, detects and tracks indoor
-objects, and places those objects into the map.
+Monocular indoor SLAM that turns a walking-through-a-room video into a
+**sparse 3D map labelled by semantic class**, plus an optional
+**annotated video** with colour overlays and readable class names on image
+regions (wall, floor, bed, door, …).
 
-C++ handles the classical computer vision and SLAM core, where per-frame latency
-matters. Python handles deep learning, experimentation and evaluation.
+The system estimates camera motion, builds and tracks a sparse landmark map,
+detects loop closures, optimises a pose graph, runs **2D semantic
+segmentation**, fuses class labels into MapPoints, and exports human-readable
+visualisations. It performs **semantic class labelling** (ADE20K-style), not
+object-instance detection or per-object tracking.
 
-**Status: stage 9 of 10.** Geometric SLAM through pose-graph optimisation is
-implemented, plus optional 2D semantic segmentation (OpenCV DNN / ONNX).
-Semantic 3D fusion is not implemented yet — see [docs/ROADMAP.md](docs/ROADMAP.md).
+| | |
+| --- | --- |
+| **Core** | C++17 + OpenCV (classical SLAM + DNN inference) |
+| **Semantics** | OpenCV DNN loading a local ONNX segmentation model (CPU) |
+| **Status** | **Stages 1–11 implemented** — see [docs/ROADMAP.md](docs/ROADMAP.md) |
 
-Stage 2 was verified with synthetic tests and with one real phone-camera
-setup (chessboard capture, calibration YAML load, resolution-matched
-undistortion over a full video). Calibration is device- and setting-specific:
-repeat it for a different camera, lens, resolution, orientation, zoom, focus
-mode, or capture crop/stabilization. Device calibration files such as
-`config/camera_calib.yaml` are gitignored and must not be committed.
+### What you get
+
+1. **Annotated video** — original frames + deterministic class-colour overlay +
+   region class names (`--draw-semantic-labels`, `--semantic-video-output`).
+2. **Semantic sparse map** — ASCII PLY of MapPoints with RGB and fused class
+   metadata (`--semantic-map-colors`, after `--semantic-fusion`).
+3. **Geometric SLAM diagnostics** — unit-step VO trajectory and sparse xyz map
+   (diagnostic scale, **not metres**).
+
+### Architecture (short)
+
+```
+Video → [undistort] → ORB match → VO → sparse map / landmark track
+      → loop detect → pose-graph opt
+      → semantic (ONNX / OpenCV DNN) → MapPoint fusion
+      → annotated video + coloured PLY → [display]
+```
+
+All of the above is **opt-in via CLI flags**; Stages 1–8 stay unchanged when
+`--semantic` is omitted. Model weights, personal videos, calibration YAMLs, and
+run outputs are **gitignored** — only code and sample config ship in Git.
+
+Calibration is device- and setting-specific: repeat it for a different camera,
+lens, resolution, orientation, zoom, focus mode, or capture crop/stabilization.
+Files such as `config/camera_calib.yaml` are gitignored and must not be
+committed.
 
 ## Repository layout
 
@@ -25,23 +50,22 @@ mode, or capture crop/stabilization. Device calibration files such as
 cpp/                   C++ core and applications
   CMakeLists.txt
   include/rtslam/      public headers
-  src/                 implementation, built into the rtslam_core library
-  apps/                command line applications
-python/                deep learning and experimentation (later stages)
-  requirements.txt
-  src/
-  notebooks/
-config/                configuration files, default.yaml is a documented sample
+  src/                 implementation (rtslam_core library)
+  apps/                command-line applications
+  tests/               stage unit tests (no neural weights required)
+python/                optional scaffolding only (not the production DNN path)
+config/                default.yaml sample; personal *_calib.yaml gitignored
 data/
-  raw/                 input videos (git-ignored)
-  processed/           derived data such as undistorted frames (git-ignored)
+  raw/                 input videos (gitignored contents)
+  processed/           derived data (gitignored contents)
 outputs/
-  trajectories/        estimated camera paths
-  maps/                point clouds and semantic maps
-  videos/              rendered result videos
-  logs/                run logs
-scripts/               build and run helpers
-docs/                  roadmap and architecture notes
+  trajectories/        VO / pose-graph CSVs (gitignored)
+  maps/                PLY / CSV maps (gitignored)
+  videos/              annotated result videos (gitignored)
+  logs/                run logs (gitignored)
+models/semantic/       ADE20K label list + README; *.onnx gitignored
+scripts/               build helpers
+docs/                  roadmap and architecture
 ```
 
 `data/` and `outputs/` keep their structure through `.gitkeep` files; their
@@ -53,11 +77,10 @@ contents are never committed.
 | --- | --- | --- |
 | CMake | 3.16 or newer | Ships with Visual Studio on Windows. |
 | C++ compiler | C++17 | MSVC 2019+, GCC 9+ or Clang 10+. |
-| OpenCV | 4.x | Modules: `core`, `imgproc`, `highgui`, `videoio`, `calib3d`, `features2d`. |
-| Python | 3.9 or newer | Only needed from the object-detection stage on. |
+| OpenCV | 4.x | `core`, `imgproc`, `highgui`, `videoio`, `calib3d`, `features2d`, **`dnn`**. |
+| Python | 3.9+ | **Optional.** Production semantic inference is C++ (OpenCV DNN). |
 
-Stage 1 is verified on Windows with Visual Studio Community 2026 (MSVC 19.51,
-Windows SDK 10.0.26100) and OpenCV 4.12.0 built by vcpkg.
+Verified on Windows with Visual Studio / MSVC and OpenCV 4.12.0 (vcpkg).
 
 ### Installing OpenCV
 
@@ -72,14 +95,13 @@ C:\vcpkg\vcpkg.exe install "opencv4[core,calib3d,highgui,win32ui,ffmpeg,jpeg,png
 The feature list is deliberate. `ffmpeg` is **not** a default feature and is what
 enables MP4 and MOV decoding in `videoio`; `highgui` with `win32ui` is required
 for `--display`, since `imshow` throws at runtime without a GUI backend;
-`calib3d` is needed from stage 2 on; `dnn` is required for Stage 9 ONNX
+`calib3d` is needed from stage 2 on; `dnn` is required for ONNX semantic
 segmentation. Expect a longer first build when enabling `dnn` (protobuf).
 
 **Windows, prebuilt** — download from [opencv.org](https://opencv.org/releases/),
-extract to `C:\opencv`, and configure with `-DOpenCV_DIR=C:\opencv\build`. The
-prebuilt `vc17` libraries link correctly against the VS 2026 toolset, since MSVC
-keeps binary compatibility across v140 through v145 as long as linking uses the
-newest toolset involved.
+extract, and configure with `-DOpenCV_DIR=<opencv>/build`. The prebuilt `vc17`
+libraries link against newer MSVC toolsets when linking uses the newest
+toolset involved.
 
 **Ubuntu/Debian** — `sudo apt install libopencv-dev cmake build-essential`.
 **macOS** — `brew install opencv cmake`.
@@ -115,14 +137,13 @@ cmake --build build --parallel
 ```
 
 Without vcpkg, replace the toolchain argument with
-`-DOpenCV_DIR=/path/to/opencv/build`. Note that a plain `cmake` call needs an
-active developer environment — either run it from the "x64 Native Tools Command
-Prompt for VS 2026" or invoke `VC\Auxiliary\Build\vcvars64.bat` first.
+`-DOpenCV_DIR=/path/to/opencv/build`. A plain `cmake` call needs an active
+developer environment (for example "x64 Native Tools Command Prompt" or
+`vcvars64.bat`).
 
 The executable lands in `build/bin/` (`build/bin/Release/` for multi-config
 generators such as Visual Studio). With a dynamic vcpkg triplet, CMake copies the
-dependent OpenCV and ffmpeg DLLs next to the executable automatically, so it runs
-without any PATH changes.
+dependent OpenCV and ffmpeg DLLs next to the executable automatically.
 
 Useful CMake options: `-DRTSLAM_BUILD_APPS=OFF` to build only the library, and
 `-DRTSLAM_WARNINGS_AS_ERRORS=ON` for stricter builds.
@@ -139,76 +160,66 @@ Place a video in `data/raw/` and pass its path:
 ./build/bin/video_pipeline data/raw/apartment_walk.mp4
 ```
 
-Options:
+### Common options
 
 | Option | Effect |
 | --- | --- |
-| `--display` | Show the frames in a window; Esc or `q` stops the run. |
-| `--no-display` | Force display off, overriding the config file. |
-| `--config <path>` | Load settings from an OpenCV FileStorage YAML file. |
-| `--max-frames <n>` | Stop after `n` frames; `0` processes the whole video. |
-| `--scale <factor>` | Scale factor for the display window. |
-| `--undistort` | Undistort with calibration from `--config` (off by default). |
-| `--features` | Enable ORB detection and inter-frame matching (off by default). |
-| `--vo` | Enable calibrated monocular VO (implies `--features`; requires `--config` and `--undistort`). |
-| `--map` | Enable sparse 3D mapping (implies `--vo`). |
-| `--map-output <path>` | PLY path for the sparse map (mapping only). |
+| `--display` / `--no-display` | Show frames (Esc or `q` to stop) / force display off. |
+| `--config <path>` | Load OpenCV FileStorage YAML settings. |
+| `--max-frames <n>` | Stop after `n` frames; `0` = whole video. |
+| `--scale <factor>` | Display window scale. |
+| `--undistort` | Undistort using calibration from `--config` (off by default). |
+| `--features` | ORB detection + inter-frame matching (off by default). |
+| `--vo` | Calibrated monocular VO (implies `--features`; needs `--config` + `--undistort`). |
+| `--map` | Sparse 3D mapping (implies `--vo`). |
+| `--map-output <path>` | PLY path for the sparse map. |
 | `--draw-map` | Overlay map point count (implies `--map`). |
-| `--loop` | Enable loop-closure detection (implies `--vo`). Detects/verifies closures. |
-| `--no-loop` | Force loop closure off (default). |
-| `--loop-min-separation <n>` | Min keyframe gap for loop candidates. |
-| `--loop-min-matches <n>` | Min descriptor matches for a candidate. |
-| `--loop-min-inliers <n>` | Min geometric inliers to accept a loop. |
-| `--pose-graph` | Enable pose-graph optimisation (implies `--loop`). Corrects keyframe poses; not full BA. |
-| `--no-pose-graph` | Force pose-graph off (default). |
-| `--pose-graph-max-iterations <n>` | Gauss-Newton iteration limit. |
-| `--pose-graph-convergence <eps>` | Relative error convergence threshold. |
-| `--semantic` | Enable 2D ONNX semantic segmentation via OpenCV DNN (independent of VO). |
-| `--no-semantic` | Force semantic off (default). |
+| `--loop` | Loop-closure detection (implies `--vo`). |
+| `--pose-graph` | Pose-graph optimisation (implies `--loop`; not full BA). |
+| `--semantic` | 2D ONNX semantic segmentation via OpenCV DNN (independent of VO). |
 | `--semantic-model <path>` | Local ONNX model path (weights not in Git). |
 | `--semantic-labels <path>` | Label list (one name per line). |
-| `--draw-semantic` | Overlay class colours (implies `--semantic`). |
-| `--semantic-interval <n>` | Run inference every n frames. |
+| `--draw-semantic` | Class-colour overlay (implies `--semantic`). |
+| `--draw-semantic-labels` | Region class names on large segments (implies colour overlay). |
+| `--semantic-video-output <path>` | Write annotated semantic video (OpenCV `VideoWriter`). |
+| `--semantic-interval <n>` | Run inference every `n` frames (reuse last mask between). |
 | `--semantic-fusion` | Fuse 2D labels into MapPoints (implies `--semantic` and `--map`). |
-| `--no-semantic-fusion` | Disable MapPoint fusion (default). |
-| `--trajectory-output <path>` | CSV path for the diagnostic trajectory (VO only). |
-| `--draw-trajectory` | Overlay top-down unit-step X–Z path (implies `--vo`). |
+| `--semantic-map-colors` | Colour map PLY by fused semantic class (implies `--map`). |
+| `--trajectory-output <path>` | CSV path for the diagnostic VO trajectory. |
+| `--draw-trajectory` | Top-down unit-step X–Z overlay (implies `--vo`). |
+| `--draw-keypoints` / `--draw-matches` | ORB visualisation (implies `--features`). |
 | `-h`, `--help` | Show usage. |
 
-Example with display and a configuration file:
+Additional tuning flags (`--max-features`, `--ratio`, `--mutual`, `--ransac`,
+`--min-matches`, essential/parallax/rotation thresholds, loop thresholds,
+pose-graph iteration/convergence) are documented in `--help` and
+`config/default.yaml`.
+
+Example (decode + display only):
 
 ```powershell
 .\build\bin\video_pipeline.exe data\raw\apartment_walk.mp4 `
     --config config\default.yaml --display --scale 0.5
 ```
 
-Actual output from a 1280x720 clip:
+Example Stage 11-style run (needs your own calibrated YAML, video, and ONNX):
 
-```
-Video
-  path              : data\raw\synthetic_walk.mp4
-  resolution        : 1280 x 720
-  fps (container)   : 30.00
-  frames (reported) : 300
-  duration          : 0m 10s
-  codec             : FMP4
-
-Processing
-  frames decoded    : 300
-  avg decode        : 0.617 ms
-  avg stages        : 0.000 ms
-  avg per frame     : 0.617 ms
-  total time        : 0.18 s
-  achieved fps      : 1621.86
-  real-time factor  : 54.06 x
+```powershell
+.\build\bin\video_pipeline.exe data\raw\apartment_walk.mp4 `
+    --config config\camera_calib.yaml --undistort --vo --map `
+    --semantic --semantic-model models\semantic\segformer_b0_ade20k.onnx `
+    --semantic-labels models\semantic\ade20k_labels.txt `
+    --semantic-fusion --semantic-map-colors `
+    --draw-semantic-labels `
+    --semantic-video-output outputs\videos\demo_semantic.mp4 `
+    --map-output outputs\maps\demo_semantic.ply `
+    --semantic-interval 5
 ```
 
 Reported frame counts come from container metadata and are an estimate for some
 codecs, which is why the number of frames actually decoded is reported
-separately. Measure throughput without `--display`: the same clip drops from
-about 1600 fps to about 70 fps in display mode, because `imshow` and `waitKey`
-cost roughly 13 ms per frame. That cost shows up under `avg stages`, separate
-from decoding.
+separately. Measure throughput without `--display`: GUI `imshow` / `waitKey`
+add substantial per-frame cost under `avg stages`.
 
 The program exits with a non-zero status and a single explanatory line when the
 path is missing, points at a directory, or holds a video OpenCV cannot decode.
@@ -240,12 +251,12 @@ common reason detection fails.
 
 ### Calibrate
 
-From a video:
+From a video (example board geometry — use your own measured values):
 
 ```powershell
 .\build\bin\camera_calibration.exe --video data\raw\calib_chessboard.mp4 `
     --board 7x7 --square-size 0.035 --min-views 12 `
-    --output config\camera_calib.yaml --name phone_main
+    --output config\camera_calib.yaml --name handheld_camera
 ```
 
 Use your board's inner-corner counts and measured square size. An 8×8-square
@@ -262,9 +273,8 @@ Keys: **SPACE** accept, **S** skip, **C** calibrate when enough views are
 accepted, **Q** / Esc quit. Use `--auto-accept` for scripted runs over a
 pre-recorded calibration clip.
 
-The tool prints the camera matrix, distortion, OpenCV RMS, mean reprojection
-error and per-view errors, then writes a YAML file compatible with the existing
-`camera` section.
+The tool prints summary errors and writes a YAML file compatible with the
+`camera` section. Keep that YAML local (gitignored via `config/*_calib.yaml`).
 
 ### Undistort room video
 
@@ -279,10 +289,8 @@ If calibration is missing, or the stream resolution does not match the
 calibrated width/height, the program exits with a clear error instead of
 applying the wrong maps.
 
-Stage 2 was verified on one real phone-camera setup (matched resolution
-undistortion over a full capture). Recalibrate whenever the camera, lens,
-resolution, orientation, zoom, focus behaviour, or capture crop changes. Keep
-device YAML files local and gitignored.
+Recalibrate whenever the camera, lens, resolution, orientation, zoom, focus
+behaviour, or capture crop changes.
 
 ## Feature matching (stage 3)
 
@@ -304,8 +312,8 @@ original Stage 1 command is unchanged.
   is used at most once.
 - **Fundamental-matrix RANSAC** rejects correspondences that disagree with a
   two-view projective model. It does **not** recover camera pose, scale, or a
-  trajectory — that is Stage 4 visual odometry, which will need calibration for
-  metric geometry. Stage 3 can run with or without calibration.
+  trajectory — that is Stage 4 visual odometry, which needs calibration for
+  geometric VO. Stage 3 can run with or without calibration.
 - Matching alone is **not** visual odometry: it does not estimate motion or
   build a map.
 
@@ -322,7 +330,7 @@ After a local calibration (same camera / resolution / orientation as the room
 video):
 
 ```powershell
-.\build\bin\video_pipeline.exe data\raw\calib_chessboard.mp4 `
+.\build\bin\video_pipeline.exe data\raw\apartment_walk.mp4 `
     --config config\camera_calib.yaml --undistort `
     --features --draw-keypoints --draw-matches --display
 ```
@@ -347,15 +355,14 @@ ctest --test-dir build --output-on-failure
 ```
 
 Stage 3 tests use only synthetic images and an explicit synthetic camera model.
-They never read `config/camera_calib.yaml`.
+They never read personal calibration files.
 
 ## Visual odometry (stage 4)
 
 Stage 4 estimates relative camera rotation and **translation direction** from
 calibrated Stage 3 correspondences, then accumulates a **unit-step /
-direction-only diagnostic trajectory**. It is **not** full SLAM: there are no
-persistent landmarks, no triangulation-based scale, no loop closure, and no
-bundle adjustment.
+direction-only diagnostic trajectory**. It is **not** full SLAM by itself:
+landmarks, loop closure, and pose-graph correction are later stages.
 
 ### Concepts
 
@@ -372,12 +379,11 @@ bundle adjustment.
   **not** a geometrically scale-consistent path.
 - **Parallax** (median viewing-ray angle after undoing relative rotation) must
   be large enough; near **pure rotation** or **stationary** frames are rejected.
-- **Planar / homography-dominated** scenes (for example a chessboard filling the
-  view) are rejected via an H-vs-E inlier comparison so they are not treated as
-  reliable general translation.
+- **Planar / homography-dominated** scenes are rejected via an H-vs-E inlier
+  comparison so they are not treated as reliable general translation.
 - Tracking states: `Initializing` → `Tracking` → `Lost` (soft reinitialization
   after enough accepted poses). Lightweight **keyframes** mark significant
-  motion for later stages; they do not build a map yet.
+  motion for later stages.
 
 ### Requirements
 
@@ -422,12 +428,13 @@ is reused and a new observation is recorded instead of triangulating a
 duplicate.
 
 Map coordinates inherit Stage 4's **unit-step / direction-only diagnostic
-scale** — they are **not metres**. Bundle adjustment and pose-graph
-correction are still later stages.
+scale** — they are **not metres**. Full bundle adjustment is **not**
+implemented; pose-graph correction is Stage 8.
 
 ### Concepts
 
-- A `MapPoint` stores an ID, 3D position, observation list/count, and validity.
+- A `MapPoint` stores an ID, 3D position, observation list/count, and validity
+  (plus optional Stage 10 semantic fields after fusion).
 - Stage 3 correspondence keypoint indices propagate associations:
   `prev_feature → MapPoint → curr_feature`.
 - New landmarks are triangulated only when no valid prior association exists.
@@ -459,8 +466,8 @@ ctest --test-dir build --output-on-failure
 ## Loop closure detection (stage 7)
 
 Stage 7 detects when the camera revisits a previously stored keyframe and
-produces a **geometrically verified** `LoopConstraint`. It does **not** yet
-optimise a pose graph or correct the trajectory — that is the next stage.
+produces a **geometrically verified** `LoopConstraint`. Pose-graph correction
+is Stage 8.
 
 ### Concepts
 
@@ -473,7 +480,7 @@ optimise a pose graph or correct the trajectory — that is the next stage.
 - Acceptance requires geometric verification: essential-matrix RANSAC +
   `recoverPose` when calibrated, otherwise fundamental-matrix RANSAC.
 - Duplicate constraints between the same keyframe pair are suppressed.
-- No Bag-of-Words dependency in this first working version.
+- No Bag-of-Words dependency in this version.
 
 ### Run
 
@@ -487,7 +494,7 @@ optimise a pose graph or correct the trajectory — that is the next stage.
 `--loop` implies `--vo` (and therefore features). Loop detection is **off by
 default**. Console summaries report keyframes stored, candidates, accepted /
 rejected loops. Deterministic recognition is covered by `stage7_tests` with
-synthetic revisit images (independent of `synthetic_walk` limitations).
+synthetic revisit images.
 
 ### Tests
 
@@ -521,8 +528,7 @@ It does **not** perform full bundle adjustment.
 ```
 
 `--pose-graph` implies `--loop` (and therefore `--vo`). Off by default.
-Deterministic drift/closure behaviour is covered by `stage8_tests` (independent
-of `synthetic_walk`).
+Deterministic drift/closure behaviour is covered by `stage8_tests`.
 
 ### Tests
 
@@ -534,38 +540,44 @@ ctest --test-dir build --output-on-failure
 
 ## Semantic segmentation (stage 9) and MapPoint fusion (stage 10)
 
-Stage 9 runs **2D semantic segmentation** with OpenCV DNN on a local ONNX
-model and publishes a `SemanticMask` on each frame.
+Stage 9 runs **2D semantic segmentation** in C++ with **OpenCV DNN** on a local
+**ONNX** model and publishes a `SemanticMask` on each frame (class ids, optional
+confidence, ADE20K names). This is the production deep-learning path — not a
+Python runtime pipeline.
 
 Stage 10 optionally **fuses** those labels into persistent MapPoints
 (`--semantic-fusion`): project each valid landmark into the current camera,
-sample the mask, and accumulate class votes / confidence. Mapping and tracking
-do not depend on fusion success.
+sample the mask, and accumulate class votes / confidence
+(`confidence = winning_votes / total_observations`). Mapping and tracking do
+not depend on fusion success.
 
 ### Backend and labels
 
-- **Backend:** OpenCV `dnn` + ONNX (CPU). Requires OpenCV built with `dnn`.
+- **Backend:** OpenCV `dnn` + ONNX (CPU by default). Requires OpenCV built with
+  `dnn`.
 - **Labels:** ADE20K 150-class names in `models/semantic/ade20k_labels.txt`
-  (wall, floor, chair, table, sofa, door, windowpane, cabinet, …).
+  (wall, floor, chair, table, sofa, door, windowpane, cabinet, bed, …).
 - **Weights:** not shipped. Place an ADE20K ONNX model under
-  `models/semantic/` — see that folder’s README.
+  `models/semantic/` — see that folder’s README (SegFormer-B0 ADE20K is the
+  documented example).
 
 ### Run (segmentation only)
 
 ```powershell
-.\build\bin\video_pipeline.exe data\raw\synthetic_walk.mp4 `
+.\build\bin\video_pipeline.exe data\raw\apartment_walk.mp4 `
     --semantic --semantic-model models\semantic\segformer_b0_ade20k.onnx `
     --semantic-labels models\semantic\ade20k_labels.txt `
     --draw-semantic --display --semantic-interval 2 --max-frames 100
 ```
 
 No VO/map/loop required. If the model path is missing, the app exits with a
-clear error.
+clear error. Frames skipped by `--semantic-interval` reuse the last valid mask
+so overlays do not disappear between inferences.
 
 ### Run (2D semantic + MapPoint fusion)
 
 ```powershell
-.\build\bin\video_pipeline.exe data\raw\synthetic_walk.mp4 `
+.\build\bin\video_pipeline.exe data\raw\apartment_walk.mp4 `
     --config config\camera_calib.yaml --undistort --vo --map `
     --semantic --semantic-model models\semantic\segformer_b0_ade20k.onnx `
     --semantic-labels models\semantic\ade20k_labels.txt `
@@ -582,18 +594,56 @@ clear error.
 Stage 9/10 unit tests cover helpers and fusion voting — they do **not**
 download neural weights.
 
+## Semantic visualisation and export (stage 11)
+
+Stage 11 is the final user-facing visualisation layer on top of Stages 9–10.
+
+### Annotated video (primary)
+
+- Semi-transparent **deterministic** class-colour overlay on the original frame
+  (same ADE20K class → same colour every run).
+- **Region labels:** connected components per class; tiny regions filtered
+  (`label_min_region_pixels`, default 2500); one uppercase ADE20K name per
+  large region; capped by `label_max_regions` (default 12).
+- Live OpenCV display shows the annotated frame when `--display` is on.
+- Optional OpenCV `VideoWriter` output via `--semantic-video-output`
+  (for example `outputs/videos/demo_semantic.mp4`).
+- `--draw-semantic-labels` implies colour overlay; plain `--draw-semantic`
+  remains available (legend-style overlay without region names).
+
+### Semantic-coloured PLY (secondary)
+
+- With `--semantic-map-colors` (and fused MapPoints from Stage 10), export
+  includes `x y z`, `uchar` RGB, `semantic_class_id`, `semantic_confidence`,
+  and `semantic_observation_count`.
+- Unlabelled points use neutral gray. Legacy xyz-only PLY remains the default
+  when colour export is off.
+- Overlay and PLY share the same deterministic palette when possible.
+
+### Tests
+
+```powershell
+.\build\bin\stage11_tests.exe
+# or full suite:
+ctest --test-dir build --output-on-failure
+```
+
+Stage 11 tests use synthetic masks / maps only (no ONNX, no GUI required).
+
 ## Configuration
 
 `config/default.yaml` is a documented sample. Its `camera` intrinsics stay at
 zero — do not invent fake values there. Run `camera_calibration` and point
 `--config` at the generated file (for example `config/camera_calib.yaml`, which
-is a local artifact). Enable flags for features/VO/mapping/loop/pose_graph/
-semantic stay at `0` by default. Command line flags override file values.
+is a local artifact and gitignored). Enable flags for features / VO / mapping /
+loop / pose_graph / semantic stay at `0` by default. Command-line flags override
+file values.
 
 ## Python environment
 
-Not needed for stages 1–9 geometric/semantic C++ paths. When later Python
-experimentation starts:
+**Not required** for the production pipeline (Stages 1–11). Semantic inference
+runs in C++ via OpenCV DNN. The `python/` tree is optional scaffolding for
+future experimentation only:
 
 ```bash
 python -m venv .venv
@@ -604,16 +654,17 @@ pip install -r python/requirements.txt
 
 ## Roadmap
 
-1. **Video pipeline** — reliable decoding, stream properties, timing baseline.
-2. **Camera calibration** — intrinsics, distortion, undistortion stage.
-3. **Feature extraction and matching** — ORB keypoints, robust matching.
-4. **Visual Odometry** — calibrated relative pose, unit-step diagnostic path.
-5. **Sparse 3D mapping** — triangulated map points, PLY/CSV export.
-6. **Landmark tracking** — multi-frame observations on the same MapPoint.
-7. **Loop closure detection** — keyframe DB, candidate retrieval, geometric verify.
-8. **Pose-graph optimisation** — apply loop constraints; correct keyframe poses.
-9. **Semantic segmentation** — 2D ONNX/OpenCV DNN masks (ADE20K-style).
-10. **Semantic 3D mapping** — fuse labels into the sparse map (votes).
+1. **Video pipeline** — reliable decoding, stream properties, timing baseline. *(done)*
+2. **Camera calibration** — intrinsics, distortion, undistortion stage. *(done)*
+3. **Feature extraction and matching** — ORB keypoints, robust matching. *(done)*
+4. **Visual odometry** — calibrated relative pose, unit-step diagnostic path. *(done)*
+5. **Sparse 3D mapping** — triangulated map points, PLY/CSV export. *(done)*
+6. **Landmark tracking** — multi-frame observations on the same MapPoint. *(done)*
+7. **Loop closure detection** — keyframe DB, candidate retrieval, geometric verify. *(done)*
+8. **Pose-graph optimisation** — apply loop constraints; correct keyframe poses. *(done)*
+9. **Semantic segmentation** — 2D ONNX / OpenCV DNN masks (ADE20K-style). *(done)*
+10. **Semantic 3D MapPoint fusion** — project landmarks into masks; class votes. *(done)*
+11. **Semantic visualisation + export** — annotated video + coloured semantic PLY. *(done)*
 
 [docs/ROADMAP.md](docs/ROADMAP.md) describes each stage in detail;
 [docs/architecture.md](docs/architecture.md) covers the C++ design and how to add
