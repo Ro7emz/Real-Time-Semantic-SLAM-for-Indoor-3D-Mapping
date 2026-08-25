@@ -2,9 +2,11 @@
 
 #include <algorithm>
 #include <cctype>
+#include <cmath>
 #include <fstream>
 #include <set>
 #include <stdexcept>
+#include <utility>
 
 #include <opencv2/imgproc.hpp>
 
@@ -180,6 +182,18 @@ cv::Scalar semantic_class_color(int class_id) {
   return cv::Scalar(b, g, r);
 }
 
+void semantic_class_rgb(int class_id, unsigned char& r, unsigned char& g,
+                        unsigned char& b) {
+  if (class_id < 0) {
+    unlabeled_map_point_rgb(r, g, b);
+    return;
+  }
+  const cv::Scalar bgr = semantic_class_color(class_id);
+  r = static_cast<unsigned char>(bgr[2]);
+  g = static_cast<unsigned char>(bgr[1]);
+  b = static_cast<unsigned char>(bgr[0]);
+}
+
 std::vector<int> unique_class_ids(const cv::Mat& class_ids) {
   std::set<int> ids;
   if (class_ids.empty() || class_ids.type() != CV_32SC1) {
@@ -194,6 +208,90 @@ std::vector<int> unique_class_ids(const cv::Mat& class_ids) {
     }
   }
   return std::vector<int>(ids.begin(), ids.end());
+}
+
+namespace {
+
+std::string uppercase_ascii(std::string s) {
+  for (char& c : s) {
+    c = static_cast<char>(
+        std::toupper(static_cast<unsigned char>(c)));
+  }
+  return s;
+}
+
+}  // namespace
+
+std::vector<SemanticRegionLabel> find_semantic_region_labels(
+    const SemanticMask& mask, int min_region_pixels, int max_labels) {
+  std::vector<SemanticRegionLabel> out;
+  if (!mask.valid() || min_region_pixels < 1 || max_labels == 0) {
+    return out;
+  }
+  const std::vector<int> classes = unique_class_ids(mask.class_ids);
+  cv::Mat binary(mask.height, mask.width, CV_8UC1);
+  cv::Mat labels, stats, centroids;
+  for (int class_id : classes) {
+    binary.setTo(0);
+    for (int y = 0; y < mask.height; ++y) {
+      const int* id_row = mask.class_ids.ptr<int>(y);
+      uchar* bin_row = binary.ptr<uchar>(y);
+      for (int x = 0; x < mask.width; ++x) {
+        if (id_row[x] == class_id) {
+          bin_row[x] = 255;
+        }
+      }
+    }
+    const int n = cv::connectedComponentsWithStats(binary, labels, stats,
+                                                   centroids, 8, CV_32S);
+    for (int i = 1; i < n; ++i) {
+      const int area = stats.at<int>(i, cv::CC_STAT_AREA);
+      if (area < min_region_pixels) {
+        continue;
+      }
+      SemanticRegionLabel region;
+      region.class_id = class_id;
+      region.area = area;
+      region.centroid = cv::Point(
+          static_cast<int>(std::lround(centroids.at<double>(i, 0))),
+          static_cast<int>(std::lround(centroids.at<double>(i, 1))));
+      out.push_back(region);
+    }
+  }
+  std::sort(out.begin(), out.end(),
+            [](const SemanticRegionLabel& a, const SemanticRegionLabel& b) {
+              return a.area > b.area;
+            });
+  if (max_labels > 0 &&
+      static_cast<int>(out.size()) > max_labels) {
+    out.resize(static_cast<std::size_t>(max_labels));
+  }
+  return out;
+}
+
+void draw_semantic_region_labels(cv::Mat& bgr_inout, const SemanticMask& mask,
+                                 int min_region_pixels, int max_labels) {
+  if (bgr_inout.empty() || !mask.valid()) {
+    return;
+  }
+  if (bgr_inout.cols != mask.width || bgr_inout.rows != mask.height) {
+    return;
+  }
+  const auto regions =
+      find_semantic_region_labels(mask, min_region_pixels, max_labels);
+  for (const SemanticRegionLabel& region : regions) {
+    std::string name = class_name_for_id(mask.class_names, region.class_id);
+    if (name.empty()) {
+      name = "ID" + std::to_string(region.class_id);
+    }
+    name = uppercase_ascii(std::move(name));
+    const cv::Point origin(std::max(4, region.centroid.x - 20),
+                           std::max(16, region.centroid.y));
+    cv::putText(bgr_inout, name, origin, cv::FONT_HERSHEY_SIMPLEX, 0.55,
+                cv::Scalar(0, 0, 0), 3, cv::LINE_AA);
+    cv::putText(bgr_inout, name, origin, cv::FONT_HERSHEY_SIMPLEX, 0.55,
+                cv::Scalar(255, 255, 255), 1, cv::LINE_AA);
+  }
 }
 
 void draw_semantic_overlay(cv::Mat& bgr_inout, const SemanticMask& mask,

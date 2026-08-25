@@ -112,6 +112,8 @@ mapping:
    # Empty uses outputs/maps/sparse_map.ply when mapping runs.
    map_output: ""
    write_csv: 1
+   # Stage 11: colour PLY by MapPoint semantic class (uchar RGB + properties).
+   semantic_map_colors: 0
    draw_map: 0
    stats_interval: 30
 
@@ -163,6 +165,11 @@ semantic:
    draw_semantic: 0
    overlay_alpha: 0.45
    draw_legend: 1
+   # Stage 11: region class-name labels + optional annotated video export.
+   draw_semantic_labels: 0
+   label_min_region_pixels: 2500
+   label_max_regions: 12
+   semantic_video_output: ""
    # Stage 10: fuse 2D mask into SparseMap MapPoints (requires --map).
    fuse_map_points: 0
    stats_interval: 30

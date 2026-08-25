@@ -1,7 +1,10 @@
 #include "rtslam/mapping_stage.hpp"
 
+#include <algorithm>
 #include <iostream>
 #include <sstream>
+#include <utility>
+#include <vector>
 
 #include <opencv2/imgproc.hpp>
 
@@ -140,11 +143,41 @@ void MappingStage::print_stats(std::int64_t frame_index, bool force) const {
 }
 
 void MappingStage::export_map() const {
-  write_map_ply(map_path_, map_);
+  MapPlyExportOptions ply_opts;
+  ply_opts.semantic_colors = config_.semantic_map_colors;
+  const MapPlyExportStats ply_stats =
+      write_map_ply(map_path_, map_, ply_opts);
   if (config_.write_csv) {
     std::filesystem::path csv = map_path_;
     csv.replace_extension(".csv");
     write_map_csv(csv, map_);
+  }
+
+  if (config_.semantic_map_colors) {
+    std::cout << "\nSemantic map export\n"
+              << "  total MapPoints          : " << ply_stats.total_points
+              << '\n'
+              << "  semantically labelled    : " << ply_stats.labeled_points
+              << '\n'
+              << "  unlabelled               : " << ply_stats.unlabeled_points
+              << '\n'
+              << "  avg semantic confidence  : "
+              << ply_stats.mean_labeled_confidence << '\n';
+    if (!ply_stats.class_counts.empty()) {
+      std::vector<std::pair<int, int>> ranked(ply_stats.class_counts.begin(),
+                                              ply_stats.class_counts.end());
+      std::sort(ranked.begin(), ranked.end(),
+                [](const auto& a, const auto& b) { return a.second > b.second; });
+      const int show =
+          static_cast<int>(std::min<std::size_t>(ranked.size(), 5));
+      std::cout << "  top semantic classes     :";
+      for (int i = 0; i < show; ++i) {
+        std::cout << (i == 0 ? " " : ", ") << "id"
+                  << ranked[static_cast<std::size_t>(i)].first << "("
+                  << ranked[static_cast<std::size_t>(i)].second << ")";
+      }
+      std::cout << '\n';
+    }
   }
 }
 

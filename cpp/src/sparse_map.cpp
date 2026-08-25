@@ -4,8 +4,12 @@
 #include <cmath>
 #include <fstream>
 #include <system_error>
+#include <utility>
+#include <vector>
 
 #include <opencv2/calib3d.hpp>
+
+#include "rtslam/semantic.hpp"
 
 namespace rtslam {
 namespace {
@@ -439,7 +443,19 @@ LandmarkUpdateStats update_landmarks_from_correspondences(
   return stats;
 }
 
-void write_map_ply(const std::filesystem::path& path, const SparseMap& map) {
+void map_point_export_rgb(const MapPoint& point, unsigned char& r,
+                          unsigned char& g, unsigned char& b) {
+  if (!point.has_semantic_label() || point.semantic_class_id < 0) {
+    unlabeled_map_point_rgb(r, g, b);
+    return;
+  }
+  semantic_class_rgb(point.semantic_class_id, r, g, b);
+}
+
+MapPlyExportStats write_map_ply(const std::filesystem::path& path,
+                                const SparseMap& map,
+                                const MapPlyExportOptions& options) {
+  MapPlyExportStats stats;
   if (path.empty()) {
     throw MappingError("Map output path is empty.");
   }
@@ -453,7 +469,9 @@ void write_map_ply(const std::filesystem::path& path, const SparseMap& map) {
     }
   }
 
-  std::size_t n = map.valid_count();
+  const std::size_t n = map.valid_count();
+  stats.total_points = n;
+
   std::ofstream out(path);
   if (!out) {
     throw MappingError("Failed to open map file '" + path.string() +
@@ -461,21 +479,67 @@ void write_map_ply(const std::filesystem::path& path, const SparseMap& map) {
   }
 
   out << "ply\n"
-      << "format ascii 1.0\n"
-      << "comment Stage 5 sparse map - coordinates are unit-step / "
-         "direction-only diagnostic units from Stage 4 VO (NOT metres).\n"
-      << "element vertex " << n << "\n"
+      << "format ascii 1.0\n";
+  if (options.semantic_colors) {
+    out << "comment Stage 11 semantic sparse map - coordinates are unit-step / "
+           "direction-only diagnostic units from Stage 4 VO (NOT metres).\n"
+        << "comment RGB is deterministic per semantic class; unlabeled points "
+           "use neutral gray.\n";
+  } else {
+    out << "comment Stage 5 sparse map - coordinates are unit-step / "
+           "direction-only diagnostic units from Stage 4 VO (NOT metres).\n";
+  }
+  out << "element vertex " << n << "\n"
       << "property float x\n"
       << "property float y\n"
-      << "property float z\n"
-      << "end_header\n";
+      << "property float z\n";
+  if (options.semantic_colors) {
+    out << "property uchar red\n"
+        << "property uchar green\n"
+        << "property uchar blue\n"
+        << "property int semantic_class_id\n"
+        << "property float semantic_confidence\n"
+        << "property int semantic_observation_count\n";
+  }
+  out << "end_header\n";
 
+  double conf_sum = 0.0;
   for (const MapPoint& p : map.points()) {
     if (!p.valid) {
       continue;
     }
-    out << p.position.x << ' ' << p.position.y << ' ' << p.position.z << '\n';
+    out << p.position.x << ' ' << p.position.y << ' ' << p.position.z;
+    if (options.semantic_colors) {
+      unsigned char r = 180;
+      unsigned char g = 180;
+      unsigned char b = 180;
+      map_point_export_rgb(p, r, g, b);
+      const int class_id = p.has_semantic_label() ? p.semantic_class_id : -1;
+      const double conf = p.has_semantic_label() ? p.semantic_confidence : 0.0;
+      const int sem_obs =
+          p.has_semantic_label() ? p.semantic_observation_count : 0;
+      out << ' ' << static_cast<int>(r) << ' ' << static_cast<int>(g) << ' '
+          << static_cast<int>(b) << ' ' << class_id << ' ' << conf << ' '
+          << sem_obs;
+      if (p.has_semantic_label()) {
+        ++stats.labeled_points;
+        conf_sum += p.semantic_confidence;
+        ++stats.class_counts[p.semantic_class_id];
+      } else {
+        ++stats.unlabeled_points;
+      }
+    }
+    out << '\n';
   }
+
+  if (stats.labeled_points > 0) {
+    stats.mean_labeled_confidence =
+        conf_sum / static_cast<double>(stats.labeled_points);
+  }
+  if (!options.semantic_colors) {
+    stats.unlabeled_points = stats.total_points;
+  }
+  return stats;
 }
 
 void write_map_csv(const std::filesystem::path& path, const SparseMap& map) {

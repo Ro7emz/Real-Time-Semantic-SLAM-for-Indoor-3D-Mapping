@@ -89,3 +89,8 @@ config/local.yaml
 config/*.local.yaml
 config/camera_calib.yaml
 config/*_calib.yaml
+
+# Secrets / local environment (never commit)
+.env
+.env.*
+!.env.example

@@ -1,8 +1,9 @@
-// Video pipeline application (stages 1-10): decode, optional undistort,
+// Video pipeline application (stages 1-11): decode, optional undistort,
 // optional ORB feature matching, optional calibrated monocular VO, optional
 // sparse mapping, optional loop-closure detection, optional pose-graph
 // optimisation, optional semantic segmentation, optional semantic MapPoint
-// fusion, optional display.
+// fusion, optional annotated semantic video / coloured PLY export, optional
+// display.
 
 #include <cstdlib>
 #include <exception>
@@ -50,6 +51,7 @@ struct CommandLine {
   std::optional<bool> draw_matches;
   std::optional<bool> draw_trajectory;
   std::optional<bool> draw_map;
+  std::optional<bool> semantic_map_colors;
   std::optional<bool> mutual;
   std::optional<bool> ransac;
   std::optional<int> max_features;
@@ -72,6 +74,8 @@ struct CommandLine {
   std::optional<std::string> semantic_labels;
   std::optional<int> semantic_interval;
   std::optional<bool> draw_semantic;
+  std::optional<bool> draw_semantic_labels;
+  std::optional<std::string> semantic_video_output;
   bool help = false;
 };
 
@@ -82,7 +86,7 @@ class UsageError : public std::runtime_error {
 };
 
 void print_usage(std::ostream& out, std::string_view program) {
-  out << "Real-Time Semantic SLAM :: video pipeline (stages 1-9)\n\n"
+  out << "Real-Time Semantic SLAM :: video pipeline (stages 1-11)\n\n"
       << "Usage:\n"
       << "  " << program << " <video-path> [options]\n\n"
       << "Options:\n"
@@ -116,10 +120,16 @@ void print_usage(std::ostream& out, std::string_view program) {
       << "  --semantic-model <path>  Local ONNX model path.\n"
       << "  --semantic-labels <path> Label list (one name per line).\n"
       << "  --draw-semantic        Overlay class colours (implies --semantic).\n"
+      << "  --draw-semantic-labels Region class names on large segments "
+         "(implies --draw-semantic).\n"
+      << "  --semantic-video-output <path>  Write annotated semantic video "
+         "(implies colour overlay).\n"
       << "  --semantic-interval <n> Run inference every n frames.\n"
       << "  --semantic-fusion      Fuse 2D labels into MapPoints (implies "
          "--semantic and --map).\n"
       << "  --no-semantic-fusion   Disable MapPoint fusion (default).\n"
+      << "  --semantic-map-colors  Colour map PLY by semantic class (implies "
+         "--map; uses MapPoint labels).\n"
       << "  --loop-min-separation <n>  Min keyframe gap for loop candidates.\n"
       << "  --loop-min-matches <n> Minimum descriptor matches for a candidate.\n"
       << "  --loop-min-inliers <n> Minimum geometric inliers to accept a loop.\n"
@@ -154,17 +164,21 @@ void print_usage(std::ostream& out, std::string_view program) {
          "poses (no full BA).\n"
       << "  --semantic runs 2D ONNX segmentation; --semantic-fusion projects "
          "MapPoints into the mask and accumulates class votes.\n"
+      << "  --draw-semantic-labels + --semantic-video-output produce the Stage "
+         "11 annotated video; --semantic-map-colors colours the PLY.\n"
       << "  Stages 1-8 stay unchanged when --semantic is omitted.\n\n"
       << "Examples:\n"
       << "  " << program << " data/raw/apartment_walk.mp4\n"
       << "  " << program
       << " data/raw/room.mp4 --semantic --semantic-model "
          "models/semantic/segformer_b0_ade20k.onnx "
-         "--draw-semantic --display\n"
+         "--draw-semantic-labels --display\n"
       << "  " << program
       << " data/raw/room.mp4 --config config/camera_calib.yaml --undistort "
          "--vo --map --semantic --semantic-model "
          "models/semantic/segformer_b0_ade20k.onnx --semantic-fusion "
+         "--semantic-map-colors --draw-semantic-labels "
+         "--semantic-video-output outputs/videos/demo_semantic.mp4 "
          "--max-frames 60\n"
       << "  " << program
       << " data/raw/room.mp4 --config config/camera_calib.yaml --undistort "
@@ -253,9 +267,21 @@ CommandLine parse_command_line(const std::vector<std::string>& args) {
       cli.mapping = true;
     } else if (arg == "--no-semantic-fusion") {
       cli.semantic_fusion = false;
+    } else if (arg == "--semantic-map-colors") {
+      cli.semantic_map_colors = true;
+      cli.mapping = true;
     } else if (arg == "--draw-semantic") {
       cli.draw_semantic = true;
       cli.semantic = true;
+    } else if (arg == "--draw-semantic-labels") {
+      cli.draw_semantic_labels = true;
+      cli.draw_semantic = true;
+      cli.semantic = true;
+    } else if (arg == "--semantic-video-output") {
+      cli.semantic_video_output = require_value(args, i, arg);
+      cli.draw_semantic = true;
+      cli.semantic = true;
+      ++i;
     } else if (arg == "--draw-map") {
       cli.draw_map = true;
       cli.mapping = true;
@@ -506,6 +532,10 @@ int main(int argc, char** argv) {
       config.mapping.draw_map = true;
       mapping = true;
     }
+    if (cli.semantic_map_colors && *cli.semantic_map_colors) {
+      config.mapping.semantic_map_colors = true;
+      mapping = true;
+    }
     if (cli.max_features) {
       config.features.max_features = *cli.max_features;
     }
@@ -564,6 +594,16 @@ int main(int argc, char** argv) {
       config.semantic.inference_interval = *cli.semantic_interval;
     }
     if (cli.draw_semantic) {
+      config.semantic.draw_semantic = true;
+      semantic = true;
+    }
+    if (cli.draw_semantic_labels && *cli.draw_semantic_labels) {
+      config.semantic.draw_semantic_labels = true;
+      config.semantic.draw_semantic = true;
+      semantic = true;
+    }
+    if (cli.semantic_video_output) {
+      config.semantic.semantic_video_output = *cli.semantic_video_output;
       config.semantic.draw_semantic = true;
       semantic = true;
     }

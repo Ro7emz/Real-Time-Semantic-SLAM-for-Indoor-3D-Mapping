@@ -1,8 +1,10 @@
 #include "rtslam/semantic_stage.hpp"
 
 #include <algorithm>
+#include <filesystem>
 #include <iostream>
 #include <map>
+#include <system_error>
 #include <utility>
 #include <vector>
 
@@ -26,11 +28,44 @@ SemanticStage::SemanticStage(SemanticConfig config)
     }
   }
   backend_ = std::make_unique<SemanticDnnBackend>(config_, std::move(names));
+  video_path_ = config_.semantic_video_output;
 }
 
-void SemanticStage::on_start(const VideoMetadata& /*metadata*/) {
+void SemanticStage::on_start(const VideoMetadata& metadata) {
+  metadata_ = metadata;
   last_mask_.clear();
   totals_ = {};
+  close_video_writer();
+}
+
+void SemanticStage::ensure_video_writer(const Frame& frame) {
+  if (video_writer_open_ || video_path_.empty() || frame.image.empty()) {
+    return;
+  }
+  std::error_code ec;
+  const auto parent = std::filesystem::path(video_path_).parent_path();
+  if (!parent.empty()) {
+    std::filesystem::create_directories(parent, ec);
+    if (ec) {
+      throw SemanticError("Cannot create semantic video directory '" +
+                          parent.string() + "': " + ec.message());
+    }
+  }
+  const double fps = metadata_.fps > 1.0 ? metadata_.fps : 30.0;
+  const int fourcc = cv::VideoWriter::fourcc('m', 'p', '4', 'v');
+  if (!video_writer_.open(video_path_, fourcc, fps, frame.image.size(), true)) {
+    throw SemanticError("Failed to open semantic video writer at '" +
+                        video_path_ + "'.");
+  }
+  video_writer_open_ = true;
+  std::cout << "Semantic annotated video writing to " << video_path_ << '\n';
+}
+
+void SemanticStage::close_video_writer() {
+  if (video_writer_open_) {
+    video_writer_.release();
+    video_writer_open_ = false;
+  }
 }
 
 bool SemanticStage::process(Frame& frame) {
@@ -97,9 +132,27 @@ bool SemanticStage::process(Frame& frame) {
 
   frame.semantic = last_mask_;
 
-  if (config_.draw_semantic && frame.semantic.valid()) {
+  const bool want_draw =
+      config_.draw_semantic || config_.draw_semantic_labels ||
+      !video_path_.empty();
+  if (want_draw && frame.semantic.valid()) {
+    // Colour overlay for display and/or annotated video. Region labels
+    // replace the compact legend to keep the frame readable.
     draw_semantic_overlay(frame.image, frame.semantic, config_.overlay_alpha,
-                          config_.draw_legend);
+                          config_.draw_legend && !config_.draw_semantic_labels);
+    if (config_.draw_semantic_labels) {
+      draw_semantic_region_labels(frame.image, frame.semantic,
+                                  config_.label_min_region_pixels,
+                                  config_.label_max_regions);
+    }
+  }
+
+  if (!video_path_.empty() && frame.semantic.valid()) {
+    ensure_video_writer(frame);
+    if (video_writer_open_) {
+      video_writer_.write(frame.image);
+      ++totals_.video_frames_written;
+    }
   }
 
   print_stats(frame.index, false);
@@ -115,7 +168,8 @@ void SemanticStage::print_stats(std::int64_t frame_index, bool force) const {
       return;
     }
   }
-  const double inf = static_cast<double>(std::max<std::int64_t>(totals_.inferences, 1));
+  const double inf =
+      static_cast<double>(std::max<std::int64_t>(totals_.inferences, 1));
   std::cout << "semantic[" << frame_index << "]"
             << " inferences=" << totals_.inferences
             << " skipped=" << totals_.skipped
@@ -125,7 +179,9 @@ void SemanticStage::print_stats(std::int64_t frame_index, bool force) const {
 }
 
 void SemanticStage::on_finish() {
-  const double inf = static_cast<double>(std::max<std::int64_t>(totals_.inferences, 1));
+  close_video_writer();
+  const double inf =
+      static_cast<double>(std::max<std::int64_t>(totals_.inferences, 1));
   const double avg_total =
       (totals_.sum_preprocess_ms + totals_.sum_inference_ms +
        totals_.sum_postprocess_ms) /
@@ -146,6 +202,11 @@ void SemanticStage::on_finish() {
             << "  model                  : " << config_.model_path << '\n'
             << "  input size             : " << config_.input_width << " x "
             << config_.input_height << '\n';
+  if (!video_path_.empty()) {
+    std::cout << "  annotated video frames : " << totals_.video_frames_written
+              << '\n'
+              << "  annotated video path   : " << video_path_ << '\n';
+  }
 }
 
 }  // namespace rtslam

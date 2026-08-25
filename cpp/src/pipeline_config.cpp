@@ -326,6 +326,14 @@ void SemanticConfig::validate() const {
       !std::isfinite(overlay_alpha)) {
     throw SemanticConfigError("semantic.overlay_alpha must be in [0, 1].");
   }
+  if (label_min_region_pixels < 1) {
+    throw SemanticConfigError(
+        "semantic.label_min_region_pixels must be at least 1.");
+  }
+  if (label_max_regions < 0) {
+    throw SemanticConfigError(
+        "semantic.label_max_regions must not be negative.");
+  }
   if (stats_interval < 0) {
     throw SemanticConfigError(
         "semantic.stats_interval must not be negative (use 0 to silence).");
@@ -531,6 +539,8 @@ PipelineConfig PipelineConfig::load(const std::filesystem::path& path) {
         read_string(mapping, "map_output", config.mapping.map_output);
     config.mapping.write_csv =
         read_bool(mapping, "write_csv", config.mapping.write_csv);
+    config.mapping.semantic_map_colors = read_bool(
+        mapping, "semantic_map_colors", config.mapping.semantic_map_colors);
     config.mapping.draw_map =
         read_bool(mapping, "draw_map", config.mapping.draw_map);
     config.mapping.stats_interval =
@@ -606,6 +616,15 @@ PipelineConfig PipelineConfig::load(const std::filesystem::path& path) {
         read_double(sem, "overlay_alpha", config.semantic.overlay_alpha);
     config.semantic.draw_legend =
         read_bool(sem, "draw_legend", config.semantic.draw_legend);
+    config.semantic.draw_semantic_labels = read_bool(
+        sem, "draw_semantic_labels", config.semantic.draw_semantic_labels);
+    config.semantic.label_min_region_pixels =
+        read_int(sem, "label_min_region_pixels",
+                 config.semantic.label_min_region_pixels);
+    config.semantic.label_max_regions =
+        read_int(sem, "label_max_regions", config.semantic.label_max_regions);
+    config.semantic.semantic_video_output = read_string(
+        sem, "semantic_video_output", config.semantic.semantic_video_output);
     config.semantic.fuse_map_points =
         read_bool(sem, "fuse_map_points", config.semantic.fuse_map_points);
     config.semantic.stats_interval =
@@ -783,7 +802,8 @@ void PipelineConfig::save(const std::filesystem::path& path) const {
      << mapping.min_parallax_deg << "max_reproj_error_px"
      << mapping.max_reproj_error_px << "min_depth" << mapping.min_depth
      << "max_depth" << mapping.max_depth << "map_output" << mapping.map_output
-     << "write_csv" << (mapping.write_csv ? 1 : 0) << "draw_map"
+     << "write_csv" << (mapping.write_csv ? 1 : 0) << "semantic_map_colors"
+     << (mapping.semantic_map_colors ? 1 : 0) << "draw_map"
      << (mapping.draw_map ? 1 : 0) << "stats_interval"
      << mapping.stats_interval << "}";
 
@@ -821,7 +841,11 @@ void PipelineConfig::save(const std::filesystem::path& path) const {
      << semantic.inference_interval << "draw_semantic"
      << (semantic.draw_semantic ? 1 : 0) << "overlay_alpha"
      << semantic.overlay_alpha << "draw_legend"
-     << (semantic.draw_legend ? 1 : 0) << "fuse_map_points"
+     << (semantic.draw_legend ? 1 : 0) << "draw_semantic_labels"
+     << (semantic.draw_semantic_labels ? 1 : 0) << "label_min_region_pixels"
+     << semantic.label_min_region_pixels << "label_max_regions"
+     << semantic.label_max_regions << "semantic_video_output"
+     << semantic.semantic_video_output << "fuse_map_points"
      << (semantic.fuse_map_points ? 1 : 0) << "stats_interval"
      << semantic.stats_interval << "}";
 }

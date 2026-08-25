@@ -240,6 +240,18 @@ MapPoint::add_semantic_observation → votes / winner / confidence
 Optional (`--semantic-fusion`). Runs after `SemanticStage`. Does not change
 geometry or tracking.
 
+## Annotated semantic video + map PLY (Stage 11)
+
+`SemanticStage` can blend a deterministic class-colour overlay onto `frame.image`,
+draw uppercase ADE20K names on large connected regions
+(`--draw-semantic-labels`), and write an annotated MP4 with OpenCV
+`VideoWriter` (`--semantic-video-output`). Skipped-interval frames reuse the last
+mask so the overlay stays continuous.
+
+When `mapping.semantic_map_colors` / `--semantic-map-colors` is set, the map PLY
+includes `uchar` RGB (same palette as the overlay) plus semantic properties.
+Unlabelled points use neutral gray. Legacy xyz-only export remains the default.
+
 ## Error handling
 
 Construction validates and throws: `VideoSourceError`, `ConfigError`,
@@ -256,7 +268,7 @@ type and map failures to a message and a non-zero exit code.
 2. Add the source file to `rtslam_core` in `cpp/CMakeLists.txt`.
 3. Construct it in an application and call `pipeline.add_stage(...)`.
 
-Next planned stage: semantic visualisation / map colouring (Stage 11).
+Next planned stage: project polish / documentation wrap-up.
 
 ## Configuration
 

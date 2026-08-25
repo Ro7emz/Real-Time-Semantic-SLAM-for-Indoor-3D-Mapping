@@ -81,6 +81,36 @@ cv::Mat unletterbox_mask(const cv::Mat& net_mask, const LetterboxInfo& info);
 /// Distinct BGR colour for a class id (deterministic palette).
 cv::Scalar semantic_class_color(int class_id);
 
+/// Deterministic RGB (0–254) for a semantic class id. Same id → same RGB.
+/// For class_id < 0 returns the neutral unlabeled colour (180,180,180).
+void semantic_class_rgb(int class_id, unsigned char& r, unsigned char& g,
+                        unsigned char& b);
+
+/// Neutral RGB used for MapPoints without a semantic label.
+inline void unlabeled_map_point_rgb(unsigned char& r, unsigned char& g,
+                                    unsigned char& b) {
+  r = 180;
+  g = 180;
+  b = 180;
+}
+
+/// One on-image label candidate from a connected semantic region.
+struct SemanticRegionLabel {
+  int class_id = -1;
+  int area = 0;
+  cv::Point centroid{0, 0};
+};
+
+/// Finds large connected regions suitable for on-image class labels.
+/// Results are sorted by area (descending) and truncated to max_labels.
+[[nodiscard]] std::vector<SemanticRegionLabel> find_semantic_region_labels(
+    const SemanticMask& mask, int min_region_pixels, int max_labels);
+
+/// Draws uppercase class names at region centroids (with a dark outline).
+void draw_semantic_region_labels(cv::Mat& bgr_inout, const SemanticMask& mask,
+                                 int min_region_pixels = 2500,
+                                 int max_labels = 12);
+
 /// Blends a semi-transparent class-colour overlay onto bgr_inout.
 /// If draw_legend is true, draws a compact legend of classes present in-frame.
 void draw_semantic_overlay(cv::Mat& bgr_inout, const SemanticMask& mask,

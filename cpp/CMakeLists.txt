@@ -132,4 +132,9 @@ if(RTSLAM_BUILD_TESTS)
     add_test(NAME stage10_tests COMMAND stage10_tests)
     set_tests_properties(stage10_tests PROPERTIES
         WORKING_DIRECTORY ${CMAKE_SOURCE_DIR})
+
+    add_executable(stage11_tests tests/stage11_tests.cpp)
+    target_link_libraries(stage11_tests PRIVATE rtslam_core)
+    target_compile_options(stage11_tests PRIVATE ${RTSLAM_WARNING_FLAGS})
+    add_test(NAME stage11_tests COMMAND stage11_tests)
 endif()

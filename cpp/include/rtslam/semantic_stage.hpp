@@ -2,8 +2,9 @@
 
 #include <cstdint>
 #include <memory>
-#include <optional>
 #include <string>
+
+#include <opencv2/videoio.hpp>
 
 #include "rtslam/frame_processor.hpp"
 #include "rtslam/pipeline_config.hpp"
@@ -16,6 +17,7 @@ struct SemanticRunStats {
   std::int64_t frames = 0;
   std::int64_t inferences = 0;
   std::int64_t skipped = 0;
+  std::int64_t video_frames_written = 0;
   double sum_preprocess_ms = 0.0;
   double sum_inference_ms = 0.0;
   double sum_postprocess_ms = 0.0;
@@ -23,6 +25,7 @@ struct SemanticRunStats {
 
 /// Optional semantic segmentation stage (OpenCV DNN / ONNX).
 /// Independent of VO/mapping/loop — can run as video → semantic → display.
+/// Stage 11: optional region labels + annotated VideoWriter output.
 class SemanticStage final : public FrameProcessor {
  public:
   explicit SemanticStage(SemanticConfig config);
@@ -42,11 +45,17 @@ class SemanticStage final : public FrameProcessor {
 
  private:
   void print_stats(std::int64_t frame_index, bool force) const;
+  void ensure_video_writer(const Frame& frame);
+  void close_video_writer();
 
   SemanticConfig config_;
   std::unique_ptr<SemanticDnnBackend> backend_;
   SemanticMask last_mask_;
   SemanticRunStats totals_;
+  VideoMetadata metadata_;
+  cv::VideoWriter video_writer_;
+  std::string video_path_;
+  bool video_writer_open_ = false;
 };
 
 }  // namespace rtslam

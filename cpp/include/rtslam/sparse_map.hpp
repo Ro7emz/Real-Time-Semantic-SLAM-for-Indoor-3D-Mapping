@@ -159,11 +159,35 @@ class SparseMap {
     const std::unordered_map<int, std::int64_t>& prev_kp_to_mp,
     std::unordered_map<int, std::int64_t>& out_curr_kp_to_mp);
 
-/// Writes an ASCII PLY point cloud (x y z only). Units match VO diagnostic
-/// scale — header comment states they are not metres.
-void write_map_ply(const std::filesystem::path& path, const SparseMap& map);
+/// Options for ASCII PLY map export.
+struct MapPlyExportOptions {
+  /// When true, write uchar RGB + semantic properties (Stage 11).
+  bool semantic_colors = false;
+};
 
-/// Writes a simple CSV of valid map points.
+/// Summary of one map PLY export (Stage 11 reporting).
+struct MapPlyExportStats {
+  std::size_t total_points = 0;
+  std::size_t labeled_points = 0;
+  std::size_t unlabeled_points = 0;
+  double mean_labeled_confidence = 0.0;
+  /// class_id → count among labelled valid points (unsorted).
+  std::unordered_map<int, int> class_counts;
+};
+
+/// Writes an ASCII PLY point cloud. Legacy mode (semantic_colors=false):
+/// x y z only. Semantic mode: x y z + uchar RGB + semantic properties.
+/// Units match VO diagnostic scale — header comment states they are not metres.
+[[nodiscard]] MapPlyExportStats write_map_ply(
+    const std::filesystem::path& path, const SparseMap& map,
+    const MapPlyExportOptions& options = {});
+
+/// Writes a simple CSV of valid map points (includes Stage 10 semantic columns).
 void write_map_csv(const std::filesystem::path& path, const SparseMap& map);
+
+/// Deterministic export RGB for a MapPoint (RGB order). Unlabelled / invalid
+/// class → neutral gray.
+void map_point_export_rgb(const MapPoint& point, unsigned char& r,
+                          unsigned char& g, unsigned char& b);
 
 }  // namespace rtslam

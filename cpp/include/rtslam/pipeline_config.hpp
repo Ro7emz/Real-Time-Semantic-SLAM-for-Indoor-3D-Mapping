@@ -247,6 +247,10 @@ struct MappingConfig {
   /// Also write a CSV alongside the PLY (same stem, .csv).
   bool write_csv = true;
 
+  /// Stage 11: colour PLY vertices by MapPoint semantic class (uchar RGB) and
+  /// attach class/confidence/observation properties. Off → legacy xyz-only PLY.
+  bool semantic_map_colors = false;
+
   bool draw_map = false;
   int stats_interval = 30;
 
@@ -383,6 +387,16 @@ struct SemanticConfig {
   bool draw_semantic = false;
   double overlay_alpha = 0.45;
   bool draw_legend = true;
+
+  /// Stage 11: draw one uppercase class name per large connected region.
+  bool draw_semantic_labels = false;
+  /// Minimum connected-component area (pixels) to receive an on-image label.
+  int label_min_region_pixels = 2500;
+  /// Cap on region labels drawn per frame (largest regions win).
+  int label_max_regions = 12;
+
+  /// Optional annotated video path (OpenCV VideoWriter). Empty = do not write.
+  std::string semantic_video_output;
 
   /// Stage 10: project MapPoints into the semantic mask and accumulate votes.
   /// Requires --map as well. Off by default so Stages 1–9 stay unchanged.

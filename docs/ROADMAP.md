@@ -135,3 +135,18 @@ ADE20K label list, Stage 9 tests (no weight download required).
 
 Deliverables: `project_world_to_image`, `fuse_semantic_into_map`,
 `SemanticFusionStage`, Stage 10 unit tests (no weight download required).
+
+## Stage 11 — Final semantic visualisation + 3D semantic export (implemented)
+
+Primary user-facing output is an **annotated video** (original frames +
+deterministic class-colour overlay + region class names). Secondary output is a
+**semantic-coloured PLY** of fused MapPoints.
+
+- Region labels: connected components per ADE20K class; tiny regions filtered;
+  one label per large region; capped by `label_max_regions`.
+- Annotated video via OpenCV `VideoWriter` (`--semantic-video-output`).
+- Coloured PLY via `--semantic-map-colors` (RGB + optional semantic properties).
+- Same deterministic palette for overlay and PLY; unlabelled 3D points → gray.
+- Skipped inference frames (`--semantic-interval`) reuse the last mask so the
+  overlay does not flicker off.
+- Enable labels with `--draw-semantic-labels` (implies colour overlay).
